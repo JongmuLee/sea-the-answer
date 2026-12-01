@@ -76,6 +76,7 @@ export function createApiClient() {
     health,
     request,
     documents: () => request('/api/documents'),
+    documentAccessImpact: id => request('/api/documents/' + encodeURIComponent(id) + '/access-impact'),
     operations: () => request('/api/operations'),
     reports: () => request('/api/reports'),
     ask: (body) => request('/api/ask', body),

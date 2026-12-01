@@ -95,6 +95,7 @@ export function createModel() {
     docQuery: '',
     docStatus: 'active',
     docKind: 'all',
+    docPreviewRole: '',
     doc: '',
     section: '',
     docBack: 'docs',

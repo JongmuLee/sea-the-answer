@@ -204,6 +204,7 @@ export function createWorkspace() {
     state.busy = false;
     state.history = [];
     state.docs = [];
+    state.docPreviewRole = '';
     state.operationRecords = [];
     state.ships = [];
     state.reports = [];
@@ -895,7 +896,7 @@ export function createWorkspace() {
     uploadedPdf = null;
     uploadBusy = false;
     uploadError = '';
-    openModal(editing ? '문서 개정·정보 수정' : '문서 등록', documentForm(editing));
+    openModal(editing ? '문서 개정·정보 수정' : '문서 등록', documentForm(editing, api.documentAccessImpact));
   }
   function bulkDocuments() {
     requireAdmin();
