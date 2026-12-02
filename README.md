@@ -419,6 +419,8 @@ worker는 핫 리로드하지 않으므로 코드 변경 후 `docker compose res
 
 ## 문서
 
+관리자가 기존 문서 한 건을 Docling으로 다시 추출하고 검토하는 절차는 [원본 PDF 재처리](docs/user-guide.md#원본-pdf-한-건-재처리)를 따른다.
+
 | 문서 | 내용 |
 |---|---|
 | [`docs/README.md`](docs/README.md) | 전체 문서 목록과 작성 규칙 |

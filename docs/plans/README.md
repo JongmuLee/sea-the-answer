@@ -1,5 +1,7 @@
 # plans — 작업 계획
 
+- [Docling 원본 PDF 재처리](2026-12-01-docling-reprocessing.md)
+
 - [관리자 PDF 일괄 등록](2026-11-18-bulk-pdf-registration.md)
 
 - [Tool 등록·스키마·실행 코드 통합](2026-11-16-tool-consolidation.md): 완료([PR #31](https://github.com/dudco/sea-the-answer/pull/31) 제출) · 손태호 · API 호환·공통 Tool 패키지·PR #32 후속 문맥 호환·회귀 검증.

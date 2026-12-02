@@ -569,3 +569,62 @@ Docker 실행에는 별도의 `npm run build`가 필요 없다. 반드시 수정
 통합 질문의 선박·기간은 질문으로 지정하며 별도 선택 양식은 표시하지 않습니다. 상단 안내 문구는 제거하고 새 질문·질의 이력 버튼은 우측에 유지합니다. 질의 이력은 한국어에서 `5개 질문`, 영어에서 `5 questions`처럼 개수를 표시합니다. 질문과 답변 사이는 20px, 답변과 다음 질문 사이는 50.4px입니다.
 
 운항 정보의 항구·선석 참조 비교에서 연속된 안내 박스 사이는 12px입니다. 운항 실적·MRV 참고값 분석 박스는 위 박스와 20px 간격을 두고 같은 가로폭을 사용합니다.
+
+## 원본 PDF 한 건 재처리
+
+관리자가 저장된 원본 PDF를 다시 읽고, 검토한 검색 청크를 같은 논리 문서의 새 개정으로 저장하는 절차다. 평상시 단일·일괄 등록은 PDF.js를 사용한다. 기존 색인 명령은 **현재 저장된 청크**로 검색 인덱스를 복구한다.
+
+**1. 추출 환경 준비.** 저장소 루트의 PowerShell에서 한 번 실행한다. 첫 준비에 인터넷과 디스크 공간이 필요하다. 다운로드 대상은 모델과 패키지이며 문서 처리는 로컬에서 실행한다.
+
+```powershell
+uv venv --python 3.12 .verification/docling-env
+$py = ".verification/docling-env/Scripts/python.exe"
+$models = ".verification/docling-models"
+uv pip install --python $py --torch-backend cpu -r backend/docling-requirements.txt
+& .verification/docling-env/Scripts/docling-tools.exe models download layout tableformer code_formula --output-dir $models
+& $py -c "import easyocr; easyocr.Reader(['ko','en'], gpu=False, model_storage_directory='.verification/docling-models/EasyOcr')"
+```
+
+Linux에서는 가상환경 실행 파일이 `bin/python`, `bin/docling-tools`다. GPU 서버에서는 추출 전용 가상환경에 설치할 때 서버 드라이버가 지원하는 CUDA용 torch·torchvision 조합을 선택하고 `python -c "import torch; print(torch.cuda.is_available())"`가 `True`인지 확인한다. 추출 명령에 `--device cuda`를 지정한다. CPU가 기본이다. JSON의 `seconds`와 `peak_cuda_mib`는 이 추출 프로세스에서 측정한다. Qwen과 자원을 공유하는 서버에서는 같은 질문의 지연과 전체 GPU 메모리도 함께 측정한다.
+
+**2. 원본 내보내기.** 현재 코드를 포함한 backend 이미지가 필요하다(`docker compose build backend`). 검색 가능한 문서 ID 끝의 해시를 추측하지 말고 DB의 `documents.logical_id`를 지정한다. 원본과 추출문이 기록되므로 작업 디렉터리는 관리자만 접근할 수 있게 준비한다. Linux에서는 컨테이너 사용자 UID 10001에도 이 디렉터리 쓰기 권한이 필요하다.
+
+```powershell
+$id = "논리-문서-id"
+$admin = "관리자아이디"
+New-Item -ItemType Directory -Force .verification/docling-work | Out-Null
+$run = @("compose","run","--rm","--no-deps","-v","./scripts:/app/scripts:ro","-v","./.verification/docling-work:/review","backend","python","/app/scripts/reprocess_document.py","--username",$admin,"--document-id",$id,"--work-dir","/review/job")
+docker @run --export
+```
+
+명령마다 활성 관리자 비밀번호를 입력한다. 최초 비밀번호 변경을 완료한 계정이 필요하다. `job`은 아직 없는 폴더여야 한다. 원본 PDF와 검토 시작 시점의 개정·메타데이터 정보가 들어간다.
+
+**3. 추출 및 원본 대조.**
+
+```powershell
+$job = ".verification/docling-work/job"
+& $py scripts/docling_extract.py --pdf "$job/source.pdf" --models $models --output "$job/extraction.json"
+docker @run
+```
+
+`extraction.json`의 `chunks`, `review`, `errors`를 물리 페이지 기준으로 대조한다. 표는 기준값·부등호·단위·지수가 같은 행에 있는지 확인한다. 본문 수식은 근호와 분모 범위, 첨자, 중복 식과 단위 해석을 확인한다. 사각형이나 PUA 문자가 없어도 OCR이 틀릴 수 있다. `--ocr-page 7`로 OCR을 강제할 수 있다. 특정 페이지만 실험하려면 `--page 6 --page 7`과 **다른 출력 경로**를 사용한다. 부분 실행은 저장용으로 사용할 수 없다. 출력 파일은 덮어쓰지 않는다.
+
+자동 결과가 원본과 다르면 PDF를 직접 보고 해당 페이지 전체를 교정할 수 있다. 아래 구조의 로컬 UTF-8 JSON을 `--reviewed-pages 파일경로`로 전달하고 다시 추출한다. 검토한 페이지의 본문·표·수식을 원래 순서로 모두 기입한다. 아래 예시는 형식을 보여 주는 합성 자료다.
+
+```json
+{"pdf_sha256":"원본 SHA-256","pages":{"7":[
+  {"kind":"text","heading":"치수","text":"시험편의 치수는 다음과 같다."},
+  {"kind":"table","heading":"표 1 시험편","headers":["길이 (mm)","계수"],"rows":[["10","1.0"]]},
+  {"kind":"formula","heading":"면적","latex":"A=x^{2}"}
+]}}
+```
+
+교정본은 해당 원본 SHA-256에만 적용된다. 재추출 전 기존 `extraction.json`을 별도 이름으로 보관하고 새 결과를 같은 이름에 둔다. `HUMAN_TRANSCRIPTION`은 담당자가 원본에서 전사한 페이지다. 모델 파일 또는 알고리즘을 교체하는 배포에서는 파이프라인 버전도 올린다.
+
+**4. 검토 후 저장.** 기본 실행은 읽기 전용이다. 검토 결과가 일치하고 dry-run에서 승인 해시가 나온 경우에만 적용한다.
+
+```powershell
+docker @run --apply --approve "dry-run에서 받은 approve 값"
+```
+
+중간에 다른 사용자가 개정이나 메타데이터를 바꿨으면 새 작업 폴더에서 다시 내보낸다. 새 개정은 기존 발행판·열람 범위·PDF를 계승하고 검색 후보는 새 개정으로 전환된다. `queued`는 PostgreSQL 저장 성공이다. 두 worker의 준비 상태는 [색인 운영 안내](#로컬-벡터-색인-운영)와 `docker compose exec lexical-worker python -m api.rag_lexical_worker status`, `docker compose exec rag-worker python -m api.rag_worker status`로 확인한다. 두 엔진이 준비될 때까지 해당 문서의 검색 결과가 일시적으로 비어 있을 수 있다.

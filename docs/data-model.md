@@ -72,7 +72,7 @@ erDiagram
 |---|---|---|
 | `id` | TEXT PK | 개정 ID = `{logical_id}-{hash 앞 16자}` |
 | `logical_id` | TEXT | 논리 문서 ID (영문 소문자·숫자·하이픈). 같은 문서의 개정본이 공유 |
-| `hash` | TEXT | 정규화한 문서 JSON의 SHA-256 (`haedap-chunk-v1` 접두). 같으면 `unchanged` |
+| `hash` | TEXT | 정규화한 문서 JSON의 SHA-256 (`haedap-chunk-v1` 접두). 관리자 원본 재처리에서는 절 목록 자리에 원본·파이프라인·OCR 설정·교정본의 식별값을 넣는다. 같으면 `unchanged` |
 | `title`, `reference`, `version` | TEXT | 제목, 출처 조항, 버전명 |
 | `kind` | TEXT | `onboard` · `official-summary` · `sample` |
 | `url` | TEXT NULL | HTTPS 원문 URL (`official-summary`는 필수) |

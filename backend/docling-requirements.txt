@@ -1,0 +1,3 @@
+# Separate offline parser environment (Python 3.12); see docs/user-guide.md.
+docling[easyocr]==2.80.0
+docling-core==2.108.0

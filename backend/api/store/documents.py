@@ -57,15 +57,15 @@ class DocumentStore:
         return [doc["id"] for doc in self.documents(user) if doc["active"]]
 
     @staticmethod
-    def _document_hash(raw: dict) -> str:
+    def _document_hash(raw: dict, *, reprocessing_key: str | None = None) -> str:
         normalized = {"id": raw["id"], "title": raw["title"], "kind": raw["kind"],
                       "url": raw.get("url"), "reference": raw["reference"], "version": raw["version"],
                       "reviewedAt": raw["reviewedAt"], "language": raw.get("language", "ko"),
-                      "sections": raw["sections"]}
+                      "sections": {"reprocessing": reprocessing_key} if reprocessing_key else raw["sections"]}
         payload = "haedap-chunk-v1\n" + json.dumps(normalized, ensure_ascii=False, separators=(",", ":"))
         return sha256(payload.encode("utf-8"))
 
-    def save_document(self, payload: dict) -> dict:
+    def save_document(self, payload: dict, *, reprocessing_key: str | None = None) -> dict:
         mode = payload.get("mode", "content")
         require(mode in ("content", "metadata"), "문서 저장 방식을 확인해 주세요.")
         if mode == "metadata":
@@ -79,7 +79,8 @@ class DocumentStore:
         logical_id = text(raw.get("id"), "문서 ID", 80)
         require(bool(re.fullmatch(r"[a-z0-9][a-z0-9-]*", logical_id)), "문서 ID가 올바르지 않습니다.")
         require(raw.get("kind") in ("official-summary", "onboard", "sample"), "문서 종류를 확인해 주세요.")
-        require(isinstance(raw.get("sections"), list) and 0 < len(raw["sections"]) <= 1500, "문서 절이 필요합니다.")
+        require(isinstance(raw.get("sections"), list) and raw["sections"]
+                and (reprocessing_key or len(raw["sections"]) <= 1500), "문서 절이 필요합니다.")
         for section in raw["sections"]:
             text(section.get("heading"), "절 제목", 200)
             text(section.get("text"), "본문", 20000)
@@ -96,13 +97,17 @@ class DocumentStore:
         if current and "expectedMetaRevision" in payload:
             require(self.document_meta(current["id"]).get("revision") == payload["expectedMetaRevision"],
                     "문서 정보가 변경되었습니다.", "VERSION_CONFLICT", 409)
-        digest = self._document_hash(raw)
+        # Only the offline operator calls this keyword argument. HTTP payload
+        # fields cannot select a hash namespace or bypass prose preprocessing.
+        digest = self._document_hash(raw, reprocessing_key=reprocessing_key)
         revision_id = logical_id + "-" + digest[:16]
         unchanged = bool(current and current["hash"] == digest)
+        if unchanged and reprocessing_key:
+            return {"id": revision_id, "status": "unchanged"}
         existing_revision = self.one("SELECT id FROM documents WHERE id=%s", (revision_id,)) if not unchanged else None
         chunks = None
         if not unchanged and not existing_revision:
-            chunks = preprocess_sections(raw["sections"])
+            chunks = raw["sections"] if reprocessing_key else preprocess_sections(raw["sections"])
             require(bool(chunks), "전처리 후 검색할 본문이 없습니다. 원문을 확인해 주세요.")
         if not unchanged:
             self.run("UPDATE documents SET active=false WHERE logical_id=%s", (logical_id,))
