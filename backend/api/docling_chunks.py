@@ -10,9 +10,9 @@ def damaged(text):
     return "\ufffd" in text or any(unicodedata.category(c) == "Co" for c in text)
 
 
-def table_chunks(item, doc, heading, limit=900):
+def table_chunks(item, doc, heading, limit=900, *, caption=None):
     """Repeat column names (including units) and caption on every row group."""
-    caption = item.caption_text(doc).strip() or heading
+    caption = caption or item.caption_text(doc).strip() or heading
     notes = [ref.resolve(doc).text for ref in item.footnotes]
     prefix = "\n".join([caption, *notes])
     grid = item.data.grid

@@ -6,6 +6,25 @@ from api.docling_chunks import damaged, pack_table, reviewed_chunks
 from api.errors import ApiError
 from api.store.documents import DocumentStore
 from scripts.reprocess_document import inspect
+from scripts.docling_math import Glyph, join_math_glyphs, merge_regions
+
+
+def test_native_text_surrounds_each_replacement_once():
+    glyphs = [Glyph(letter, (x, 0, x+1, 2)) for x, letter in enumerate("ABCD")]
+    region = (1, 0, 3, 2)
+    prose = lambda value: [value] if value else []
+    assert merge_regions(glyphs, [(region, ["formula"])], None, prose) == ["A", "formula", "D"]
+    with pytest.raises(ValueError, match="OVERLAPPING_STRUCTURES"):
+        merge_regions(glyphs, [(region, ["one"]), (region, ["two"])], None, prose)
+    with pytest.raises(ValueError, match="UNANCHORED_STRUCTURE"):
+        merge_regions(glyphs, [((8, 0, 10, 2), ["table"])], None, prose)
+
+
+def test_adjacent_private_glyphs_keep_subscript_but_stop_at_new_line():
+    letters = [Glyph("\ue001", (1, 0, 5, 7)), Glyph("\ue002", (5, 4, 8, 9)),
+               Glyph("\ue003", (1, 12, 5, 20))]
+    grouped = join_math_glyphs(letters)
+    assert grouped == [Glyph("\ue001\ue002", (1, 0, 8, 9)), letters[-1]]
 
 
 def test_table_breaks_between_rows_and_repeats_context():

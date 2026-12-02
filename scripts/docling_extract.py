@@ -14,7 +14,7 @@ from time import perf_counter
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from api.docling_chunks import damaged, page_chunks, reviewed_chunks
-from api.rag_preprocessing import preprocess_sections
+from docling_math import RegionReader, native_chunks
 
 
 def missing_source_words(source, blocks):
@@ -31,6 +31,7 @@ def extract(pdf, models, device, forced, pages=None, corrections=None):
     from docling.datamodel.accelerator_options import AcceleratorOptions
     from docling.datamodel.base_models import DocumentStream, InputFormat
     from docling.datamodel.pipeline_options import EasyOcrOptions, PdfPipelineOptions
+    from docling.datamodel.settings import settings
     from docling.document_converter import DocumentConverter, PdfFormatOption
 
     start = perf_counter()
@@ -52,6 +53,7 @@ def extract(pdf, models, device, forced, pages=None, corrections=None):
         torch.set_num_threads(min(4, torch.get_num_threads()))
     if len(pdf) > 25 * 1024 * 1024 or not pdf.startswith(b"%PDF-"):
         raise ValueError("INVALID_PDF")
+    scan_start = perf_counter()
     with pdfium.PdfDocument(pdf) as source:
         count = len(source)
         selected = sorted(set(pages or range(1, count + 1)))
@@ -65,78 +67,71 @@ def extract(pdf, models, device, forced, pages=None, corrections=None):
             with closing(source[number-1]) as page, closing(page.get_textpage()) as layer:
                 value = layer.get_text_bounded()
                 native_text[number] = value
-                if not value.strip() or damaged(value):
+                if not value.strip():
                     ocr.add(number)
+
+    scan_seconds = perf_counter() - scan_start
+    reader = RegionReader(models, device)
+    page_times = {}
 
     @lru_cache(maxsize=2)
     def converter(use_ocr):
         options = PdfPipelineOptions(
             artifacts_path=models, enable_remote_services=False, allow_external_plugins=False,
-            do_ocr=use_ocr, do_table_structure=True, do_formula_enrichment=True,
+            do_ocr=use_ocr, do_table_structure=True, do_formula_enrichment=use_ocr,
             accelerator_options=AcceleratorOptions(device=device),
             ocr_options=EasyOcrOptions(lang=["ko", "en"], force_full_page_ocr=use_ocr,
                                        download_enabled=False, model_storage_directory=str(models / "EasyOcr")))
         return DocumentConverter(format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)})
 
-    def convert(first, last, use_ocr):
-        result = converter(use_ocr).convert(DocumentStream(name="source.pdf", stream=BytesIO(pdf)),
-                                             page_range=(first, last))
-        if result.status.value != "success" or set(result.document.pages) != set(range(first, last+1)):
+    def convert(number, use_ocr):
+        previous = settings.debug.profile_pipeline_timings
+        settings.debug.profile_pipeline_timings = True
+        try:
+            result = converter(use_ocr).convert(DocumentStream(name="source.pdf", stream=BytesIO(pdf)),
+                                                 page_range=(number, number))
+        finally:
+            settings.debug.profile_pipeline_timings = previous
+        if result.status.value != "success" or set(result.document.pages) != {number}:
             raise ValueError("INCOMPLETE_CONVERSION")
-        return result.document
+        timings = {k: round(float(v.total()), 3) for k,v in result.timings.items()
+                   if k in ("layout", "table_structure", "ocr")}
+        return result.document, timings
 
     chunks, reviews, failures = [], {}, {}
-    # Bound the lifetime of Docling's page images/tables on large manuals.
-    at = 0
-    while at < len(selected):
-        first = last = selected[at]
-        use_ocr = first in ocr
-        at += 1
-        if first in edits:
-            # The operator has transcribed the whole physical page from this
-            # exact source. Avoid running the same failed inference again.
-            chunks.extend(reviewed_chunks(first, edits[first]))
-            reviews[first] = ["HUMAN_TRANSCRIPTION"]
-            continue
-        while (at < len(selected) and selected[at] == last + 1 and last-first < 7
-               and selected[at] not in edits and (selected[at] in ocr) == use_ocr):
-            last = selected[at]
-            at += 1
-        doc = convert(first, last, use_ocr)
-        for number in range(first, last+1):
-            recovered_prose = None
-            if use_ocr and damaged(native_text[number]):
-                from docling_math import recover_regions
-                recovered_prose = recover_regions(pdf, number, doc, converter(True), native_text[number])
-            blocks, review, errors = page_chunks(doc, number)
-            if recovered_prose:
-                blocks = preprocess_sections([{"page": number, "heading": f"페이지 {number}",
-                                               "text": recovered_prose}])
-                if damaged(recovered_prose):
-                    errors.add("UNMAPPED_GLYPH")
-                else:
-                    errors.discard("UNMAPPED_GLYPH")
-            if not use_ocr and ("UNMAPPED_GLYPH" in errors or not blocks):
-                ocr.add(number)
-                blocks, review, errors = page_chunks(convert(number, number, True), number)
-            if number in ocr:
+    with pdfium.PdfDocument(pdf) as source:
+        for number in selected:
+            start_page = perf_counter()
+            if number in edits:
+                chunks.extend(reviewed_chunks(number, edits[number]))
+                reviews[number] = ["HUMAN_TRANSCRIPTION"]
+                continue
+            use_ocr = number in ocr
+            load_start = perf_counter()
+            doc, stages = convert(number, use_ocr)
+            layout_seconds = perf_counter() - load_start
+            before = reader.times.copy()
+            if use_ocr:
+                blocks, review, errors = page_chunks(doc, number)
                 review.add("CHECK_OCR_AGAINST_PAGE")
-            if missing_source_words(native_text[number], blocks):
-                structured = {"CHECK_FORMULA_STRUCTURE", "CHECK_TABLE_CELLS_AND_UNITS"} & review
-                if not structured and not damaged(native_text[number]) and number not in forced:
-                    blocks = preprocess_sections([{"page": number, "heading": f"페이지 {number}",
-                                                   "text": native_text[number]}])
-                    review.add("CHECK_NATIVE_READING_ORDER")
-                else:
+                if missing_source_words(native_text[number], blocks):
                     errors.add("SOURCE_TEXT_LOSS")
+            else:
+                with closing(source[number-1]) as page:
+                    blocks, review, errors = native_chunks(page, number, native_text[number], doc, reader)
+            page_times[number] = {"seconds": round(perf_counter()-start_page, 3),
+                                  "conversion": round(layout_seconds, 3), "conversion_stages": stages,
+                                  "full_ocr": use_ocr,
+                                  **{k: round(v-before[k], 3) for k,v in reader.times.items()}}
             if errors:
                 failures[number] = sorted(errors)
             if review:
                 reviews[number] = sorted(review)
             chunks.extend(blocks)
-    return {"pipeline": "docling-structure-v1/" + version("docling") + "/" + version("docling-core"),
+    return {"pipeline": "docling-structure-v2/" + version("docling") + "/" + version("docling-core"),
             "pdf_sha256": source_hash, "review_sha256": review_hash, "page_count": count, "pages": selected,
             "force_ocr": sorted(set(forced)), "chunks": chunks, "review": reviews, "errors": failures,
+            "page_timings": page_times, "text_layer_seconds": round(scan_seconds, 3),
             "device": device, "seconds": round(perf_counter()-start, 2),
             "peak_cuda_mib": round(torch.cuda.max_memory_allocated()/2**20) if device == "cuda" else None}
 
