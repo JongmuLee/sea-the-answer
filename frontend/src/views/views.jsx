@@ -3,6 +3,7 @@ import ReportRequestSummary from '../components/report-request-summary';
 import RecordSelection from '../components/record-selection';
 import {UiControl} from '../components/ui-language';
 import React from 'react';
+import {documentRoles, documentScopes} from '../components/document-access';
 import {UiText} from '../components/ui-language';
 import { SkillResult } from '../components/skill-result';
 import { AnswerPresentation } from '../components/answer-presentation';
@@ -380,8 +381,10 @@ export function createMainViews(model, views) {
     );
   }
   function docsPage() {
+    const previewRole = isAdmin() ? state.docPreviewRole || 'admin' : '';
     const q = state.docQuery.trim().toLowerCase(),
       docs = state.docs
+        .filter(d => !previewRole || previewRole === 'admin' || d.accessRoles?.includes(previewRole))
         .filter(
           (d) =>
             (state.docStatus === 'all' ||
@@ -453,7 +456,12 @@ export function createMainViews(model, views) {
                 {docs.length}
                 <UiText>{'개'}</UiText>
               </h3>
-              <span className={'small muted'}><UiText>{'열람 가능한 문서만 표시'}</UiText></span>
+              {isAdmin() ? (
+                <UiControl as="select" className="document-role-select" aria-label="역할별 문서 미리보기"
+                  data-field="docPreviewRole" value={previewRole} onChange={noop}>
+                  {options(documentRoles)}
+                </UiControl>
+              ) : <span className="small muted"><UiText>열람 가능한 문서만 표시</UiText></span>}
             </div>
             <div className={'card'}>
               {docs.length
@@ -468,6 +476,8 @@ export function createMainViews(model, views) {
                             </button>
                             <div className={'inline wrap'}>
                               {badge(docKind(d))}
+                              {isAdmin() && badge(documentScopes.find(([value]) => value === (d.meta.scope || 'all'))?.[1])}
+                              {previewRole && d.active && d.sections.length > 0 && badge('채팅 검색 대상', 'teal')}
                               {badge(
                                 d.active
                                   ? '사용 중'

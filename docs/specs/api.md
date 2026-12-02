@@ -37,7 +37,8 @@
 | POST `/api/skills/run` | 로그인 계정(본인 이력·문서 권한 검사) | [업무 스킬](workflow-skills.md). 입력 범위·매핑 검증 후 실행, 초안 저장은 별도 |
 | POST `/api/auth/login` · `/api/auth/logout` | 모두 | 개인 계정 로그인·로그아웃 |
 | POST `/api/auth/password` | 로그인 계정 | 본인 비밀번호 변경·세션 재발급 |
-| GET `/api/documents` | 로그인 계정 | 허용 문서 목록·메타데이터·페이지별 본문 |
+| GET `/api/documents` | 로그인 계정 | 허용 문서 목록·메타데이터·페이지별 본문. 관리자 응답에는 역할 미리보기용 문서별 `accessRoles` 배열 포함 |
+| GET `/api/documents/:id/access-impact` | 관리자 | 같은 원문과 이전 개정본을 인용·관련 근거·문서 목록 결과로 참조한 저장 답변 건수 `answerCounts`. 활성 답변 소유자의 현재 역할별로 집계하며 답변 본문·소유자 식별자는 반환하지 않음 |
 | GET `/api/documents/:id/pdf` | 로그인 계정(범위 검사) | 허용된 저장 원본 PDF |
 | GET `/api/operations` | 로그인 계정 | 선박과 일별 운항 기록 |
 | POST `/api/operations/validate` | 관리자 | CSV 행 검증 `{rows:[...]}` |
