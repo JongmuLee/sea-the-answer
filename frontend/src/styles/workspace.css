@@ -154,3 +154,34 @@
   font-size: 13px;
   cursor: pointer;
 }
+
+/* Use the same reading order on wide and narrow screens. */
+.op-page .op-controls {
+  display: grid;
+  grid-template-columns: minmax(10rem, 2fr) repeat(2, minmax(8rem, 1fr)) auto;
+  align-items: end;
+  gap: 12px;
+}
+.op-page .op-controls .field, .op-page .grid2 > * { min-width: 0; }
+.op-page .op-controls input, .op-page .op-controls select { width: 100%; min-width: 0; }
+.op-page .op-controls button { min-height: 42px; }
+.op-ship-meta, .op-page .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.op-section-label { margin: 18px 0 8px; }
+.op-stats .stat { padding: 12px 16px; }
+.op-stats .stat-top { margin-bottom: 4px; }
+.op-stats .stat-value { font-size: 1.35rem; }
+.op-record-heading { flex-wrap: wrap; }
+.op-record-heading .actions { flex-wrap: wrap; }
+.op-page summary { cursor: pointer; }
+.op-compare summary, .op-import summary, .op-values summary { color: var(--teal, #167d83); font-weight: 600; }
+.op-compare .compare-controls, .op-import .controls, .op-values .tablewrap { margin-top: 12px; }
+.op-import .op-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.op-import .op-controls > :first-child { grid-column: 1 / -1; }
+.op-page .time-tool { margin-top: 20px; }
+@media (max-width: 760px) {
+  .op-page .op-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .op-page .op-controls > :first-child { grid-column: 1 / -1; }
+  .op-page .op-controls button { justify-self: start; }
+  .op-page .sectiontitle { flex-wrap: wrap; }
+}
+.op-page .legend span::before { background: var(--legend-color); }

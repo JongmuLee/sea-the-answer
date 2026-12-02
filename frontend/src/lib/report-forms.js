@@ -124,6 +124,13 @@ export function makeBody(kind, rows, ship, seed={}, language='ko') {
     }
   }
   for (const [key,value] of Object.entries(seed.values || {})) if(sections(kind).some(s=>!s.table && s.keys.includes(key))) v[key]=value;
+  if(kind==='daily' && ordered.length===1){
+    v.start=ordered[0].date;
+    v.end=ordered[0].date;
+  }
+  if(kind==='voyage' && ordered.length && v.start && v.end){
+    v.expected=1+(Date.parse(v.end)-Date.parse(v.start))/86400000;
+  }
   if(seed.fuelUsed != null && !ordered.length && ['daily','arrival','departure'].includes(kind)){
     const tableIndex=sections(kind).findIndex(s=>s.table);
     tables[tableIndex]=[{used:seed.fuelUsed,fuel:seed.fuelGrade || ''}];

@@ -112,6 +112,7 @@ export function createModel() {
       dwt: '',
       distance: '',
     },
+    calcSource: null,
     calc: null,
     calcBusy: false,
     calcError: '',

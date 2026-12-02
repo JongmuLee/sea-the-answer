@@ -36,3 +36,15 @@ test('fuel review applies the requested quantity and leaves an unprovided factor
   assert.deepEqual(b.tables[3],[{fuel:'VLSFO',used:'18'}]);
   assert.equal(rowValues(b.tables[3][0],['fuel','used','factor','co2']).co2,'');
 });
+test('a revised period, note and subset reach the actual editor and export body',async()=>{
+  const {suggestedRecords}=await import('../src/lib/report-forms.js');
+  const seed={kind:'voyage',shipId:'s',values:{start:'2026-09-22',end:'2026-09-23'},recordIds:['r1'],note:'펌프 교체 완료'};
+  const rows=suggestedRecords(seed,{operationRecords:records.map(r=>({...r,ship:'s'}))});
+  const body=makeBody('voyage',rows,ship,seed);
+  assert.deepEqual(body.recordIds,['r1']);
+  assert.equal(body.values.expected,2);
+  assert.equal(body.tables[2][0].distance,100);
+  assert.match(formText(body),/펌프 교체 완료/);
+  assert.doesNotMatch(formText(body),/r2/);
+  assert.equal(makeBody('daily',rows,ship,seed).values.end,records[0].date);
+});

@@ -65,6 +65,8 @@ class DocumentStore:
                 SELECT 1 FROM documents d WHERE d.logical_id=%s AND (
                     (q.response->'evidence') @> jsonb_build_array(jsonb_build_object('document_id', d.id))
                     OR (q.response->'relatedEvidence') @> jsonb_build_array(jsonb_build_object('document_id', d.id))
+                    OR (q.response->'reportDraft'->'sources') @> jsonb_build_array(d.id)
+                    OR (q.response->'reportContext'->'sources') @> jsonb_build_array(d.id)
                     OR (q.response->'catalog'->>'kind' = 'documents'
                         AND (q.response->'catalog'->'items') @> jsonb_build_array(jsonb_build_object('id', d.id)))
                 )

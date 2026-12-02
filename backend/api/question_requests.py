@@ -8,7 +8,7 @@ from .ship_identity import named_ships
 
 def language_request(q):
     choices = []
-    for code, pattern in [('en', r'영어(?:로만|로|만|판|(?=\s*(?:표|목록|요약|답변)))|영문(?:으로만|으로|(?=\s*(?:표|목록|요약|답변)))|\bin English\b'),
+    for code, pattern in [('en', r'영어(?:로만|로|만|판|(?=\s*(?:표|목록|요약|답변)))|영문(?:판으로|으로만|으로|(?=\s*(?:표|목록|요약|답변)))|\bin English\b'),
                           ('ko', r'(?:한국어|한글|국문)(?:로만|으로|로|만|(?=\s*(?:표|목록|요약|답변)))|\bin Korean\b')]:
         for m in re.finditer(pattern, q, re.I):
             if not re.match(r'\s*(?:말고|제외|쓰지|하지)', q[m.end():]):
@@ -18,11 +18,11 @@ def language_request(q):
 
 def report_kind(q):
     kinds = {
-        'arrival':r'입항\s*(?:보고|리포트)|arrival\s+report',
-        'departure':r'출항\s*(?:보고|리포트)|departure\s+report',
-        'fuel':r'연료\s*(?:사용|소모)|배출량\s*(?:검토|보고)|fuel.{0,24}(?:review|report)|CO[₂2].{0,8}검토',
-        'voyage':r'(?:항차|기간별).{0,15}(?:실적|보고)|(?:voyage|period)\s+(?:performance|report)',
-        'daily':r'일일\s*(?:운항|보고)|정오\s*보고|noon\s*report|daily\s*(?:operations?\s*)?report',
+        'arrival':r'(?:입항|도착)\s*(?:보고|리포트)|arrival\s+report',
+        'departure':r'출항(?:할 때 쓰는)?\s*(?:보고|리포트)|departure\s+report',
+        'fuel':r'(?:기름|연료).{0,25}(?:배출|탄소).{0,14}검토|연료\s*(?:검토|보고|리포트)|연료\s*(?:사용|소모)|배출량(?:을)?\s*(?:검토|보고)|fuel.{0,24}(?:review|report)|CO[₂2].{0,8}검토',
+        'voyage':r'운항\s*실적\s*(?:보고|리포트)|(?:항차|기간별).{0,15}(?:실적|보고)|(?:voyage|period)\s+(?:performance|report)',
+        'daily':r'일일\s*(?:운항|보고)|운항\s*일(?:지|보)\s*(?:보고서)?|정오\s*보고|noon\s*report|daily\s*(?:operations?\s*)?report',
     }
     # A named event form has priority over consumption mentioned as report content.
     return next((key for key in ['arrival','departure','daily','voyage','fuel'] if re.search(kinds[key],q,re.I)), 'free')
@@ -35,7 +35,7 @@ def report_request(q, previous_kind=None, default_year=None):
         return None
     if re.search(r'(?:보고서|양식).{0,20}(?:차이|작성법|준비물|필수\s*항목|양식의\s*구성).{0,16}(?:정리|알려|설명)|보고서.{0,12}(?:쓰지|만들지|작성하지)\s*(?:마|말)',q,re.I):
         return None
-    if not re.search(r'(?:작성|생성|준비|정리)(?:해|하자|하고\s*싶|해\s*줘|할래|을?\s*부탁)|만들어|써\s*(?:줘|주|줄)|\b(?:draft|prepare|create|write|generate)\b.{0,70}\breport\b', q, re.I):
+    if not re.search(r'(?:보고서|초안)(?:부터|를)?\s*(?:하나\s*)?열어|report,?\s*please\b|(?:작성|생성|준비|정리)(?:해|하자|하고\s*싶|해\s*줘|할래|을?\s*부탁)|만들어|(?:초안|보고서|리포트)(?:를|을|로)?\s*(?:하나\s*(?:더\s*)?)?(?:부탁|남겨|뽑아|작성\s*부탁)|써\s*(?:줘|주|줄)|\b(?:draft|prepare|create|write|generate)\b.{0,70}\breport\b', q, re.I):
         return None
     kind = report_kind(q)
     if kind == 'free' and previous_kind:
@@ -61,13 +61,17 @@ def report_request(q, previous_kind=None, default_year=None):
         note = re.search(r'(?:특이사항|비고|메모|remarks?|notes?)\s*[:=]\s*([^;\n]+)', q, re.I)
     if note:
         result['note'] = note[1].strip()
+    elif re.search(r'(?:비고|메모|특이사항)(?:란)?에',q):
+        from .report_conversation import note_text
+        memo=note_text(q)
+        if memo:result['note']=memo
     fuel=re.search(r'(?:연료\s*(?:사용량|사용|소모량)?|fuel\s*(?:used|consumption)?)\s*(?:[:=]|는|은)?\s*(\d+(?:\.\d+)?)\s*(?:t\b|톤)',q,re.I)
     if fuel: result['fuelUsed']=fuel[1]
     grade=re.search(r'\b(VLSFO|HFO|MGO|LNG|MDO)\b',q,re.I)
     if grade: result['fuelGrade']=grade[1].upper()
     if 'port' not in values and kind in ('arrival','departure'):
         m=next((p for p in re.finditer(r'([가-힣A-Za-z]{2,20}항)(?:에서|에|으로|을|를)?(?:\s|,|$)',q) if not re.search(r'(?:다음\s*(?:기항지|항구)|직전\s*출발항)\s*[:=]\s*$',q[:p.start()])),None)
-        if m and m[1] not in ('입항','출항'):values['port']=m[1]
+        if m and m[1] not in ('입항','출항','특이사항','요구사항','주의사항'):values['port']=m[1]
     for event,key in [('접안','alongside'),('이안','unberth'),('EOSP','eosp'),('SOSP','sosp')]:
         match=re.search(event+r'\s*(?:완료)?\s*(?:시각|일시|시간)?\s*(?:[:=]|은|는)?\s*((?:\d{4}-\d{2}-\d{2}[ T])?\d{1,2}:\d{2})',q,re.I)
         if match:values[key]=match[1]
@@ -80,7 +84,7 @@ def report_request(q, previous_kind=None, default_year=None):
     return result
 
 
-def enrich_draft(ctx,draft,q):
+def enrich_draft(ctx,draft,q,*,reuse=None):
     documents=ctx.db.documents(ctx.user)
     current={d['id'] for d in documents if d.get('active',True)}
     draft['sources']=list(dict.fromkeys(id for _,_,id in document_matches(q,documents)))
@@ -95,24 +99,49 @@ def enrich_draft(ctx,draft,q):
             if whole and selected:
                 v.setdefault('start',min(r['date'] for r in selected))
                 v.setdefault('end',max(r['date'] for r in selected))
-    if not re.search(r'방금|앞서|위\s*(?:내용|결과)|(?:이|그)\s*(?:내용|결과|답변|기록)(?:으?로|을)|previous (?:answer|result)|these results',q,re.I):
+    from .report_conversation import REUSE, refresh_records
+    if not (re.search(REUSE,q,re.I) if reuse is None else reuse):
         return
     prior=previous_answer(ctx)
     sources=[e['document_id'] for e in prior.get('evidence',[]) if e.get('document_id')]
-    if not prior or not set(sources)<=current:return
+    if not prior or not set(sources)<=current:return False
     draft['sources']=list(dict.fromkeys(draft['sources']+sources))
-    notes=[]
+    parts=[]
+    by_chunk={e.get('id'):e.get('document_id') for e in prior.get('evidence',[]) if e.get('document_id') in current}
     for item in prior.get('statements',[]):
-        if item.get('text') and any(e.get('id')==item.get('chunkId') for e in prior.get('evidence',[])):
-            notes.append(item['text'])
+        if item.get('text') and item.get('chunkId') in by_chunk:
+            parts.append({'documentId':by_chunk[item['chunkId']],'text':item['text'][:5000]})
+    from tools.report_calculations import calculation_excerpt
+    calculations=[text for run in prior.get('toolRuns',[]) if (text:=calculation_excerpt(run))]
+    parts.extend({'text':text} for text in calculations)
+    draft['contextParts']=parts[:30]
     selection=prior.get('recordSelection',{})
-    scope=selection.get('scope',{})
-    if scope and not (draft.get('shipId') and scope.get('ship')!=draft['shipId']):
-        if not draft.get('shipId'):draft['shipId']=scope.get('ship')
-        draft['recordIds']=[i for r in selection.get('rows',[]) for i in r.get('recordIds',[r['id']])]
+    scope=prior.get('reportScope') or selection.get('scope',{})
+    if not scope:
+        summaries=[row for row in prior.get('workflow',{}).get('results',[])
+                   if row.get('kind')=='operations_summary' and row.get('status')=='completed']
+        if len(summaries)==1:
+            row=summaries[0]
+            scope=dict(ship=row['ship']['id'],**row['period'],wholePeriod=True)
+        elif len(summaries)>1:
+            return False
+        elif not summaries and prior.get('operations'):
+            op=prior['operations']
+            scope=dict(ship=op['ship']['id'],start=op['from'],end=op['to'],wholePeriod=True)
+    if scope.get('ship'):
+        if draft.get('shipId') and scope['ship']!=draft['shipId']:
+            return False
+        draft['shipId']=scope['ship']
+        ids=scope.get('ids')
+        if ids is None:
+            ids=[i for row in selection.get('rows',[]) for i in row.get('recordIds',[row['id']])]
+        if not scope.get('wholePeriod'):
+            draft['baseRecordIds']=ids
         for key in ('start','end'):
             if scope.get(key):draft['values'].setdefault(key,scope[key])
-    draft['contextNote']='\n'.join(filter(None,notes))[:5000]
+        refresh_records(ctx,draft)
+    draft['contextNote']='\n'.join(p['text'] for p in draft['contextParts'])[:5000]
+    return bool(scope or parts or draft['sources'] or prior.get('catalog',{}).get('kind')=='report_forms')
 
 
 def document_matches(q, documents):
@@ -134,6 +163,11 @@ def document_matches(q, documents):
     return [(a,b,k) for a,b,k in matches if not any(c<=a and e>=b and (a,b)!=(c,e) for c,e,_ in matches)]
 
 
+def report_source_ids(answer):
+    return {doc_id for field in ('reportDraft','reportContext')
+            for doc_id in (answer.get(field) or {}).get('sources',[])}
+
+
 def previous_answer(ctx):
     query=(ctx.body.get('context') or {}).get('previousQueryId')
     if not query or not ctx.body.get('conversationId'):return {}
@@ -142,6 +176,8 @@ def previous_answer(ctx):
     row=ctx.db.one('SELECT q.response FROM queries q JOIN query_owner o ON o.id=q.id WHERE q.id=%s AND o.owner=%s',(query,ctx.user['id']))
     a=(row or {}).get('response',{})
     if a.get('conversationId',a.get('id'))!=ctx.body['conversationId']:return {}
+    if a and hasattr(ctx.db,'can_read_answer') and not ctx.db.can_read_answer(ctx.user,a):
+        return {}
     return a
 
 
@@ -210,7 +246,11 @@ def list_records(ctx, q, save, mentions=()):
         co2 = round(row['fuel']*row['factor'],4) if row.get('fuel') is not None and row.get('factor') is not None else '—'
         result.append({'id':row['id'],'cells':[row['date'],names.get(row['ship'],row['ship']),row.get('distance','—'),row.get('fuel','—'),co2]})
     fmt = 'list' if re.search(r'리스트|목록으로|as a list',q,re.I) else 'table'
-    return save(ctx,{'task':'operations_selection','status':'completed','notice':notice,
+    ship_ids={r['body']['ship'] for r in rows} or {s['id'] for s in selected}
+    dates=[r['body']['date'] for r in rows]
+    report_scope={} if len(ship_ids)!=1 else dict(ship=next(iter(ship_ids)), start=start or min(dates,default=None),
+            end=end or max(dates,default=None), ids=[r['id'] for r in result], wholePeriod=bool(selected and not count and subset is None and len(rows)==total))
+    return save(ctx,{'task':'operations_selection','status':'completed','notice':notice,'reportScope':report_scope,
                 'recordSelection':{'format':fmt,'columns':columns,'rows':result}},
                 {'method':'rules','route':'operations_selection'})
 
@@ -314,7 +354,8 @@ def record_selection(ctx,q,save,metric_hint=None,ranking=None):
             notice += f' · {skipped} ' + ('records missing the metric' if en else '건 측정값 누락')
         if any(r.get('sample') for r,_ in selected):
             notice+=' · '+('Includes sample data.' if en else '가상 예시 기록 포함')
-        return save(ctx,{'task':'operation_total','status':'completed','notice':notice},
+        return save(ctx,{'task':'operation_total','status':'completed','notice':notice,
+                         'reportScope':dict(ship=vessel['id'],start=start,end=end,ids=[r['id'] for r,_ in selected])},
                     {'method':'rules','route':'operation_total'})
     if daily:
         groups={}
