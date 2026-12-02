@@ -4,7 +4,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 from psycopg.types.json import Jsonb
-from api import main, rag_jobs
+from api import config, main, rag_jobs
 from api.errors import ApiError
 from rag_postgres_support import isolated_workspace, configure_api, login
 from test_maritime_migrations import postgres_dsn
@@ -76,24 +76,32 @@ def test_conversation_rechecks_each_turn_evidence_and_no_100_turn_limit(postgres
 
 
 def test_document_preview_roles_and_saved_answer_counts_are_admin_only(postgres_dsn, monkeypatch):
+    monkeypatch.setattr(config, "llm_settings", lambda: None)
     with isolated_workspace(postgres_dsn) as (db, request_db):
         configure_api(monkeypatch, request_db)
         doc = db.one("SELECT id,logical_id FROM documents WHERE logical_id='sample-carbon' AND active")
         crew = db.one("SELECT id FROM users WHERE username='crew'")
         ref = {'document_id': doc['id']}
-        for answer in ({'evidence': [ref], 'relatedEvidence': [ref]},
+        draft_id = None
+        for answer in ({'evidence': [ref], 'relatedEvidence': [ref], 'reportDraft': {'sources': [doc['id']]}},
+                       {'reportDraft': {'sources': [doc['id']]}},
+                       {'reportContext': {'sources': [doc['id']]}},
                        {'catalog': {'kind': 'documents', 'items': [{'id': doc['id']}]}},
                        {'relatedEvidence': [{'document_id': 'unrelated'}]}):
             query_id = str(uuid4())
+            if set(answer) == {'reportDraft'}:
+                draft_id = query_id
+                answer['reportDraft'].update(kind='daily', values={}, contextNote='private fixture excerpt')
+            answer['id'] = query_id
             db.run('INSERT INTO queries VALUES(%s,%s,%s,%s)', (query_id, 'fixture', Jsonb(answer), utc_now()))
             db.run('INSERT INTO query_owner VALUES(%s,%s)', (query_id, crew['id']))
 
         admin = TestClient(main.app, base_url='http://localhost:5173')
         operator = TestClient(main.app, base_url='http://localhost:5173')
         login(admin)
-        login(operator, 'crew')
+        crew_headers = login(operator, 'crew')
         endpoint = '/api/documents/' + doc['id'] + '/access-impact'
-        assert admin.get(endpoint).json() == {'answerCounts': {'operator': 2}}
+        assert admin.get(endpoint).json() == {'answerCounts': {'operator': 4}}
         assert operator.get(endpoint).status_code == 403
 
         def listing(client):
@@ -106,3 +114,14 @@ def test_document_preview_roles_and_saved_answer_counts_are_admin_only(postgres_
                           'expectedMetaRevision': db.document_meta(doc['id'])['revision']})
         assert listing(admin)[doc['id']]['accessRoles'] == ['admin']
         assert doc['id'] not in listing(operator)
+        owner = db.one("SELECT * FROM users WHERE id=%s", (crew['id'],))
+        for field in ('reportDraft', 'reportContext'):
+            assert not db.can_read_answer(owner, {field: {'sources': [doc['id']]}})
+        historical = operator.get('/api/conversations/' + draft_id).json()['turns'][0]
+        assert historical['unavailable'] and historical['answer'] is None
+        response = operator.post('/api/ask', headers=crew_headers, json={
+            'question': '이 결과로 일일 운항 보고서 만들어 줘', 'conversationId': draft_id,
+            'context': {'previousQueryId': draft_id}})
+        assert response.status_code == 200, response.text
+        assert response.json()['status'] == 'needs_input'
+        assert 'private fixture excerpt' not in response.text and 'reportDraft' not in response.json()

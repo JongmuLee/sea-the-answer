@@ -24,7 +24,7 @@ TOPICS = {
 
 
 def help_topic(q):
-    usage = re.search(r'사용법|사용.{0,4}방법|이용법|뭐\s*하(?:는|면)|무엇을\s*할\s*수|어떻게.{0,16}(?:쓰|써|쓸|사용|활용|이용|열|찾|보)|어디(?:서|에서|로).{0,12}(?:보|봐|열|찾|등록)|(?:쓰|보|등록하)는\s*(?:법|방법)|how (?:to|do|can)|where (?:can|do)|사용.{0,6}있',q,re.I)
+    usage = re.search(r'사용법|사용.{0,4}방법|이용법|뭐\s*하(?:는|면)|무엇을\s*할\s*수|어떻게.{0,16}(?:쓰|써|쓸|사용|활용|이용|열|찾|보)|어디(?:서|에서|로).{0,12}(?:보|볼|봐|열|찾|등록|가면)|(?:쓰|보|등록하)는\s*(?:법|방법)|how (?:to|do|can)|where (?:can|do)|사용.{0,6}있',q,re.I)
     if usage and not re.search(r'인용|문서에\s*따르면|PDF.{0,8}(?:근거|내용)|규정|법령',q,re.I):
         for topic, pattern in TOPICS.items():
             if re.search(pattern,q,re.I):

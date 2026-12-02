@@ -163,3 +163,23 @@ test('report creation chooser can start all forms without records, and chat open
   assert.equal(w.state.draft.body.language,'ko');
   w.dispose();
 });
+test('open the selected revision and append a calculation without copying the user prompt',async()=>{
+  const x=setup(), w=x.workspace;
+  w.state.ships=[{id:'s',name:'HAE 01'}];
+  w.state.operationRecords=[22,23,24].map(n=>({id:String(n),ship:'s',date:'2026-09-'+n,distance:50,fuel:10,factor:3,fuelType:'HFO'}));
+  w.state.turns=[{id:'revision',answer:{reportDraft:{kind:'voyage',title:'9월 실적',shipId:'s',recordIds:['22','23'],
+    values:{start:'2026-09-22',end:'2026-09-23'},note:'펌프 교체 완료'}}}];
+  x.click({action:'suggestedReport',answerId:'revision'});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(w.state.page,'editor');
+  assert.equal(w.state.draft.title,'9월 실적');
+  assert.deepEqual(w.state.draft.body.recordIds,['22','23']);
+  assert.equal(w.state.draft.body.tables[2][0].distance,100);
+  w.state.turns.push({id:'calc',answer:{question:'이 질문 원문은 넣지 마',statements:[],evidence:[],
+    toolRuns:[{name:'calculate_emissions',reportText:'Fuel 200 t · CO₂ 622.8 tCO₂ · run-1'}]}});
+  x.click({action:'answerReport',answerId:'calc'});
+  assert.match(w.state.draft.text,/펌프 교체 완료/);
+  assert.match(w.state.draft.text,/622.8 tCO₂ · run-1/);
+  assert.doesNotMatch(w.state.draft.text,/질문 원문/);
+  w.dispose();
+});

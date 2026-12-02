@@ -14,6 +14,7 @@ from pydantic import ValidationError
 from api import dataset_status, navigation_query, question_intent as intent, question_workflows as flow
 from api.validation import utc_now
 from .workflows import projected_record as projected
+from .report_calculations import calculation_excerpt
 from .registry import http_payload
 from api.ship_identity import resolve_ship_name
 from api.ship_context import calendar_defaults, previous_answer, previous_position
@@ -329,10 +330,14 @@ def run(ctx, call, period=None):
     if name == 'compare_port_conditions':
         return port_comparison(ctx, args)
     if name == 'calculate_emissions':
-        result = ctx.db.calculate_emissions(http_payload(call))
+        inputs = http_payload(call)
+        result = {**ctx.db.calculate_emissions(inputs), 'inputs':inputs}
+        result['reportText'] = calculation_excerpt(result)
         return save(ctx, {'toolRuns': [result], 'notice': '질문에 주어진 값으로 계산했습니다. 공식 CII 등급이 아닙니다.'})
     if name == 'voyage_time':
-        result = ctx.db.voyage_time(http_payload(call))
+        inputs = http_payload(call)
+        result = {**ctx.db.voyage_time(inputs), 'inputs':inputs}
+        result['reportText'] = calculation_excerpt(result)
         return save(ctx, {'toolRuns': [result], 'notice': '질문에 주어진 UTC 시각과 시차로 계산했습니다.'})
     if name == 'request_clarification':
         labels = '·'.join(CLARIFY[m] for m in args.missing)

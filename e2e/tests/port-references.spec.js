@@ -61,6 +61,7 @@ async function setup(page) {
     return json({ documents: [], reports: [], history: [], changes: [], logs: [], users: [], backups: [], skills: [] });
   });
   await page.goto('/operations');
+  await page.locator('[data-tab=analysis]').click();
   await expect(page.locator('#ship')).toHaveValue('ship-1');
   return control;
 }

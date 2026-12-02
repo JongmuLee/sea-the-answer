@@ -1,6 +1,7 @@
 """Owner-scoped conversation views over the existing, backup-covered queries."""
 from psycopg.types.json import Jsonb
 from ..errors import require
+from ..question_requests import report_source_ids
 from ..validation import stamp
 
 
@@ -31,6 +32,8 @@ class ConversationStore:
     def can_read_answer(self, user, answer):
         evidence = [*answer.get("evidence", []), *answer.get("relatedEvidence", [])]
         if not all(self.can_read_document(user, item["document_id"]) for item in evidence):
+            return False
+        if not all(self.can_read_document(user, doc_id) for doc_id in report_source_ids(answer)):
             return False
         catalog=answer.get('catalog',{})
         for item in catalog.get('items',[]):

@@ -9,6 +9,7 @@ from fastapi import Response
 from ..errors import ApiError, require
 from ..web import security
 from ..question_router import answer as route_answer
+from ..question_requests import report_source_ids
 
 
 def documents(ctx):
@@ -46,6 +47,8 @@ def ask(ctx):
     require(all(db.can_read_document(user, item["document_id"])
                 for item in [*answer["evidence"], *answer.get("relatedEvidence", [])]),
             "문서 권한이 변경되었습니다. 다시 질문해 주세요.", "FORBIDDEN", 403)
+    require(all(db.can_read_document(user, doc_id) for doc_id in report_source_ids(answer)),
+            '문서 권한이 변경되었습니다. 다시 질문해 주세요.', 'FORBIDDEN', 403)
     if conversation_id is not None:
         db.attach_conversation(answer, conversation_id)
     return answer

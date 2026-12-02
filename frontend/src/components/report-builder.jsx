@@ -7,7 +7,7 @@ export function ReportChooser({state, seed={}, create}) {
     [ids,setIds]=useState(seed.kind==='daily' ? [] : seed.recordIds || []), [docs,setDocs]=useState(seed.sources || []),
     [from,setFrom]=useState(seed.values?.start?.slice(0,10) || ''), [to,setTo]=useState(seed.values?.end?.slice(0,10) || '');
   const active=state.docs.filter(d=>d.active);
-  const records=state.operationRecords.filter(r=>r.ship===ship && (!from||r.date>=from) && (!to||r.date<=to));
+  const records=state.operationRecords.filter(r=>r.ship===ship && (!from||r.date>=from) && (!to||r.date<=to) && !seed.excludedDates?.includes(r.date) && (!seed.baseRecordIds || ship!==seed.shipId || seed.baseRecordIds.includes(r.id)));
   const selected=records.filter(r=>ids.includes(r.id));
   const toggle=(array,value)=>array.includes(value)?array.filter(v=>v!==value):[...array,value];
   return <div className="report-builder">
