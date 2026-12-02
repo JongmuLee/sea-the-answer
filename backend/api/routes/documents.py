@@ -15,7 +15,11 @@ def documents(ctx):
     return {"documents": ctx.db.documents(ctx.user)}
 
 
-def document_pdf(ctx):
+def document_detail(ctx):
+    if ctx.path.endswith("/access-impact"):
+        ctx.db.permit(ctx.user)
+        doc_id = ctx.path[len("documents/"):-len("/access-impact")]
+        return {"answerCounts": ctx.db.document_access_impact(doc_id)}
     # GET documents/{id}/pdf
     if not ctx.path.endswith("/pdf"):
         raise ApiError(404, "NOT_FOUND", "API 경로를 찾을 수 없습니다.")
@@ -64,5 +68,5 @@ def delete_conversation(ctx):
 
 
 GET = {"documents": documents, "history": history, "conversations": conversations}
-GET_PREFIX = [("documents/", document_pdf), ("conversations/", conversation)]
+GET_PREFIX = [("documents/", document_detail), ("conversations/", conversation)]
 POST = {"ask": ask, "search": search, "conversations/delete": delete_conversation}

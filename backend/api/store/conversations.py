@@ -29,7 +29,8 @@ class ConversationStore:
                  "count": r["count"]} for r in rows]
 
     def can_read_answer(self, user, answer):
-        if not all(self.can_read_document(user,e['document_id']) for e in answer.get('evidence',[])):
+        evidence = [*answer.get("evidence", []), *answer.get("relatedEvidence", [])]
+        if not all(self.can_read_document(user, item["document_id"]) for item in evidence):
             return False
         catalog=answer.get('catalog',{})
         for item in catalog.get('items',[]):

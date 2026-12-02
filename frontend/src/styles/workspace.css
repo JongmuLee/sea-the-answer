@@ -141,3 +141,16 @@
 .report-forms-link { text-decoration: none; }
 .btn.report-resume:enabled { background: var(--white); border-color: var(--teal); color: var(--teal); }
 .btn.report-resume:enabled:hover { border-color: var(--teal-dark); color: var(--teal-dark); }
+
+.document-role-select {
+  flex: 0 0 auto;
+  max-width: 100%;
+  min-height: 34px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--white);
+  color: var(--ink);
+  font-size: 13px;
+  cursor: pointer;
+}

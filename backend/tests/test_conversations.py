@@ -8,6 +8,7 @@ from api import main, rag_jobs
 from api.errors import ApiError
 from rag_postgres_support import isolated_workspace, configure_api, login
 from test_maritime_migrations import postgres_dsn
+from api.validation import utc_now
 
 
 @pytest.fixture(autouse=True)
@@ -56,10 +57,11 @@ def test_conversation_rechecks_each_turn_evidence_and_no_100_turn_limit(postgres
     with isolated_workspace(postgres_dsn) as (db, _):
         user = db.one("SELECT * FROM users WHERE username='admin'")
         root = str(uuid4())
-        from api.validation import utc_now
         for i in range(105):
             ident = root if i == 0 else str(uuid4())
             answer = {'id':ident, 'conversationId':root, 'evidence':[{'document_id':'denied'}] if i==7 else []}
+            if i == 104:
+                answer['relatedEvidence'] = [{'document_id': 'denied'}]
             db.run('INSERT INTO queries VALUES(%s,%s,%s,%s)', (ident,str(i),Jsonb(answer),utc_now()))
             db.run('INSERT INTO query_owner VALUES(%s,%s)', (ident,user['id']))
         monkeypatch.setattr(db,'can_read_document',lambda u,d: d!='denied')
@@ -67,4 +69,40 @@ def test_conversation_rechecks_each_turn_evidence_and_no_100_turn_limit(postgres
         assert len(turns) == 105
         assert turns[7]['answer'] is None and turns[7]['unavailable']
         assert turns[8]['answer']['id'] == turns[8]['id']
+        assert turns[104]['answer'] is None and turns[104]['unavailable']
+        history = {entry['id']: entry for entry in db.history(user)}
+        assert history[turns[104]['id']]['answer'] is None
         assert len(db.conversations(user)) == 1
+
+
+def test_document_preview_roles_and_saved_answer_counts_are_admin_only(postgres_dsn, monkeypatch):
+    with isolated_workspace(postgres_dsn) as (db, request_db):
+        configure_api(monkeypatch, request_db)
+        doc = db.one("SELECT id,logical_id FROM documents WHERE logical_id='sample-carbon' AND active")
+        crew = db.one("SELECT id FROM users WHERE username='crew'")
+        ref = {'document_id': doc['id']}
+        for answer in ({'evidence': [ref], 'relatedEvidence': [ref]},
+                       {'catalog': {'kind': 'documents', 'items': [{'id': doc['id']}]}},
+                       {'relatedEvidence': [{'document_id': 'unrelated'}]}):
+            query_id = str(uuid4())
+            db.run('INSERT INTO queries VALUES(%s,%s,%s,%s)', (query_id, 'fixture', Jsonb(answer), utc_now()))
+            db.run('INSERT INTO query_owner VALUES(%s,%s)', (query_id, crew['id']))
+
+        admin = TestClient(main.app, base_url='http://localhost:5173')
+        operator = TestClient(main.app, base_url='http://localhost:5173')
+        login(admin)
+        login(operator, 'crew')
+        endpoint = '/api/documents/' + doc['id'] + '/access-impact'
+        assert admin.get(endpoint).json() == {'answerCounts': {'operator': 2}}
+        assert operator.get(endpoint).status_code == 403
+
+        def listing(client):
+            return {item['id']: item for item in client.get('/api/documents').json()['documents']}
+
+        assert listing(admin)[doc['id']]['accessRoles'] == ['admin', 'operator', 'viewer']
+        assert 'accessRoles' not in listing(operator)[doc['id']]
+        db.save_document({'mode': 'metadata', 'document': {'id': doc['logical_id']},
+                          'expectedId': doc['id'], 'meta': {'scope': 'admin'},
+                          'expectedMetaRevision': db.document_meta(doc['id'])['revision']})
+        assert listing(admin)[doc['id']]['accessRoles'] == ['admin']
+        assert doc['id'] not in listing(operator)
