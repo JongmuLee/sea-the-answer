@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend" if (ROOT / "backend/api").is_dir() else ROOT))
@@ -45,7 +46,7 @@ def inspect(ticket, result):
     require(type(result["page_count"]) is int and 1 <= result["page_count"] <= 1000
             and result["pages"] == list(range(1, result["page_count"]+1)),
             "부분 추출 결과로 문서 전체를 교체할 수 없습니다.")
-    require(result["pipeline"].startswith(("docling-structure-v1/", "docling-structure-v2/")), "지원하지 않는 전처리 버전입니다.")
+    require(result["pipeline"].startswith(("docling-structure-v1/", "docling-structure-v2/", "docling-structure-v3/")), "지원하지 않는 전처리 버전입니다.")
     chunks = result["chunks"]
     pages = set(result["pages"])
     require(chunks and sum(len(c["text"]) for c in chunks) <= 2_000_000, "추출 본문 길이를 확인해 주세요.")
@@ -75,16 +76,31 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.export and args.apply or bool(args.approve) != args.apply:
         parser.error("--apply requires --approve and a completed export")
+    return process_document(args, getpass("Admin password: "))
+
+
+def process_document(args, password, *, reuse_export=False):
     work = args.work_dir
     with Workspace(os.environ.get("DATABASE_URL", "")) as store:
         if not args.apply:
             store.run("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        actor, row, meta, pdf, current = snapshot(store, args.username, getpass("Admin password: "),
+        actor, row, meta, pdf, current = snapshot(store, args.username, password,
                                                  args.document_id, lock=args.apply)
         if args.export:
-            work.mkdir(mode=0o700, parents=True, exist_ok=False)
-            (work / "source.pdf").write_bytes(pdf)
-            (work / "snapshot.json").write_text(json.dumps(current), encoding="utf-8")
+            if reuse_export and work.exists():
+                require(json.loads((work/"snapshot.json").read_bytes()) == current and
+                        hashlib.sha256((work/"source.pdf").read_bytes()).hexdigest() == current["pdf_sha256"],
+                        "현재 개정을 새 작업 폴더로 내보내 주세요.", "VERSION_CONFLICT", 409)
+                return {"exported": row["id"], "reused": True}
+            work.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with TemporaryDirectory(dir=work.parent) as tmp:
+                stage = Path(tmp)/"export"
+                stage.mkdir(mode=0o700)
+                (stage/"source.pdf").write_bytes(pdf)
+                (stage/"snapshot.json").write_text(json.dumps(current), encoding="utf-8")
+                if work.exists():
+                    raise FileExistsError(work)
+                stage.rename(work)
             return {"exported": row["id"], "bytes": len(pdf)}
         ticket = json.loads((work / "snapshot.json").read_text(encoding="utf-8"))
         result = json.loads((work / "extraction.json").read_text(encoding="utf-8"))

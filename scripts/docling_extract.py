@@ -15,6 +15,35 @@ from time import perf_counter
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from api.docling_chunks import damaged, page_chunks, reviewed_chunks
 from docling_math import RegionReader, native_chunks
+from docling_native import NativeFonts
+from docling_checkpoint import digest, read_page, write_json
+
+
+def pipeline_version():
+    return "docling-structure-v3/" + version("docling") + "/" + version("docling-core")
+
+
+@lru_cache(maxsize=2)
+def converter(models, device, use_ocr):
+    from docling.datamodel.accelerator_options import AcceleratorOptions
+    from docling.datamodel.base_models import InputFormat
+    from docling.datamodel.pipeline_options import EasyOcrOptions, PdfPipelineOptions
+    from docling.document_converter import DocumentConverter, PdfFormatOption
+    options = PdfPipelineOptions(
+        artifacts_path=models, enable_remote_services=False, allow_external_plugins=False,
+        do_ocr=use_ocr, do_table_structure=True, do_formula_enrichment=use_ocr,
+        accelerator_options=AcceleratorOptions(device=device),
+        ocr_options=EasyOcrOptions(lang=["ko", "en"], force_full_page_ocr=use_ocr,
+                                   download_enabled=False, model_storage_directory=str(models / "EasyOcr")))
+    return DocumentConverter(format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)})
+
+
+def peak_rss_mib():
+    if sys.platform == "win32":
+        import psutil
+        return round(psutil.Process().memory_info().peak_wset / 2**20)
+    import resource
+    return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (2**20 if sys.platform == "darwin" else 1024))
 
 
 def missing_source_words(source, blocks):
@@ -23,16 +52,14 @@ def missing_source_words(source, blocks):
     return len(words) >= 8 and sum(w in recovered for w in words) < len(words) * 0.85
 
 
-def extract(pdf, models, device, forced, pages=None, corrections=None):
+def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_size=None, reader=None,
+            checkpoint=None):
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
     import pypdfium2 as pdfium
     import torch
-    from docling.datamodel.accelerator_options import AcceleratorOptions
-    from docling.datamodel.base_models import DocumentStream, InputFormat
-    from docling.datamodel.pipeline_options import EasyOcrOptions, PdfPipelineOptions
+    from docling.datamodel.base_models import DocumentStream
     from docling.datamodel.settings import settings
-    from docling.document_converter import DocumentConverter, PdfFormatOption
 
     start = perf_counter()
     source_hash = sha256(pdf).hexdigest()
@@ -71,24 +98,18 @@ def extract(pdf, models, device, forced, pages=None, corrections=None):
                     ocr.add(number)
 
     scan_seconds = perf_counter() - scan_start
-    reader = RegionReader(models, device)
+    batch_size = batch_size if batch_size is not None else (1 if device == "cpu" else 4)
+    if not 1 <= batch_size <= 8:
+        raise ValueError("INVALID_BATCH_SIZE")
+    reader = reader or RegionReader(models, device, batch_size)
+    fonts = NativeFonts(pdf)
     page_times = {}
-
-    @lru_cache(maxsize=2)
-    def converter(use_ocr):
-        options = PdfPipelineOptions(
-            artifacts_path=models, enable_remote_services=False, allow_external_plugins=False,
-            do_ocr=use_ocr, do_table_structure=True, do_formula_enrichment=use_ocr,
-            accelerator_options=AcceleratorOptions(device=device),
-            ocr_options=EasyOcrOptions(lang=["ko", "en"], force_full_page_ocr=use_ocr,
-                                       download_enabled=False, model_storage_directory=str(models / "EasyOcr")))
-        return DocumentConverter(format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)})
 
     def convert(number, use_ocr):
         previous = settings.debug.profile_pipeline_timings
         settings.debug.profile_pipeline_timings = True
         try:
-            result = converter(use_ocr).convert(DocumentStream(name="source.pdf", stream=BytesIO(pdf)),
+            result = converter(models, device, use_ocr).convert(DocumentStream(name="source.pdf", stream=BytesIO(pdf)),
                                                  page_range=(number, number))
         finally:
             settings.debug.profile_pipeline_timings = previous
@@ -99,6 +120,8 @@ def extract(pdf, models, device, forced, pages=None, corrections=None):
         return result.document, timings
 
     chunks, reviews, failures = [], {}, {}
+    policy = pipeline_version()
+    resumed = 0
     with pdfium.PdfDocument(pdf) as source:
         for number in selected:
             start_page = perf_counter()
@@ -107,6 +130,18 @@ def extract(pdf, models, device, forced, pages=None, corrections=None):
                 reviews[number] = ["HUMAN_TRANSCRIPTION"]
                 continue
             use_ocr = number in ocr
+            path = None
+            if checkpoint:
+                path = checkpoint / digest([source_hash, policy, number, use_ocr, device, batch_size])
+                cached = read_page(path)
+                if cached:
+                    chunks.extend(cached["chunks"])
+                    if cached["review"]:
+                        reviews[number] = cached["review"]
+                    page_times[number] = {"seconds": round(perf_counter()-start_page, 3), "reused": True,
+                                          "kind": cached["kind"]}
+                    resumed += 1
+                    continue
             load_start = perf_counter()
             doc, stages = convert(number, use_ocr)
             layout_seconds = perf_counter() - load_start
@@ -114,12 +149,25 @@ def extract(pdf, models, device, forced, pages=None, corrections=None):
             if use_ocr:
                 blocks, review, errors = page_chunks(doc, number)
                 review.add("CHECK_OCR_AGAINST_PAGE")
+                if "CHECK_FORMULA_STRUCTURE" in review:
+                    # The full-page enrichment API omits decoder termination metadata.
+                    errors.add("VERIFY_OCR_FORMULA_AGAINST_SOURCE")
                 if missing_source_words(native_text[number], blocks):
                     errors.add("SOURCE_TEXT_LOSS")
             else:
                 with closing(source[number-1]) as page:
-                    blocks, review, errors = native_chunks(page, number, native_text[number], doc, reader)
+                    mappings = fonts.page(number) if damaged(native_text[number]) else {}
+                    @lru_cache(maxsize=1)
+                    def ruled():
+                        import pdfplumber
+                        with pdfplumber.open(BytesIO(pdf), pages=[number]) as document:
+                            return document.pages[0].find_tables()
+                    blocks, review, errors = native_chunks(page, number, native_text[number], doc, reader, mappings, ruled)
+                    ruled.cache_clear()
             page_times[number] = {"seconds": round(perf_counter()-start_page, 3),
+                                  "kind": "formula" if "CHECK_FORMULA_STRUCTURE" in review else
+                                          "table" if "CHECK_TABLE_CELLS_AND_UNITS" in review else
+                                          "ocr" if use_ocr else "text",
                                   "conversion": round(layout_seconds, 3), "conversion_stages": stages,
                                   "full_ocr": use_ocr,
                                   **{k: round(v-before[k], 3) for k,v in reader.times.items()}}
@@ -128,11 +176,14 @@ def extract(pdf, models, device, forced, pages=None, corrections=None):
             if review:
                 reviews[number] = sorted(review)
             chunks.extend(blocks)
-    return {"pipeline": "docling-structure-v2/" + version("docling") + "/" + version("docling-core"),
+            if path and not errors:
+                record = {"chunks": blocks, "review": sorted(review), "errors": [], "kind": page_times[number]["kind"]}
+                write_json(path, {"page": record, "digest": digest([path.name, record])})
+    return {"pipeline": policy, "reused_pages": resumed,
             "pdf_sha256": source_hash, "review_sha256": review_hash, "page_count": count, "pages": selected,
             "force_ocr": sorted(set(forced)), "chunks": chunks, "review": reviews, "errors": failures,
             "page_timings": page_times, "text_layer_seconds": round(scan_seconds, 3),
-            "device": device, "seconds": round(perf_counter()-start, 2),
+            "device": device, "seconds": round(perf_counter()-start, 2), "peak_rss_mib": peak_rss_mib(),
             "peak_cuda_mib": round(torch.cuda.max_memory_allocated()/2**20) if device == "cuda" else None}
 
 
@@ -140,6 +191,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--models", type=Path, required=True)
     parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
+    parser.add_argument("--batch-size", type=int, help="Formula crops per inference (1–8)")
     parser.add_argument("--ocr-page", type=int, action="append", default=[])
     parser.add_argument("--page", type=int, action="append")
     parser.add_argument("--pdf", type=Path)
@@ -148,7 +200,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     data = extract(args.pdf.read_bytes() if args.pdf else sys.stdin.buffer.read(),
                    args.models.resolve(), args.device, args.ocr_page, args.page,
-                   json.loads(args.reviewed_pages.read_text(encoding="utf-8-sig")) if args.reviewed_pages else None)
+                   json.loads(args.reviewed_pages.read_text(encoding="utf-8-sig")) if args.reviewed_pages else None,
+                   batch_size=args.batch_size)
     with args.output.open("xb") as file:
         file.write(json.dumps(data, ensure_ascii=False).encode("utf-8"))
     print(json.dumps({key: data[key] for key in ("pages", "errors", "review", "seconds", "peak_cuda_mib")}))

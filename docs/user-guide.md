@@ -630,3 +630,38 @@ docker @run --apply --approve "dry-run에서 받은 approve 값"
 ```
 
 중간에 다른 사용자가 개정이나 메타데이터를 바꿨으면 새 작업 폴더에서 다시 내보낸다. 새 개정은 기존 발행판·열람 범위·PDF를 계승하고 검색 후보는 새 개정으로 전환된다. `queued`는 PostgreSQL 저장 성공이다. 두 worker의 준비 상태는 [색인 운영 안내](#로컬-벡터-색인-운영)와 `docker compose exec lexical-worker python -m api.rag_lexical_worker status`, `docker compose exec rag-worker python -m api.rag_worker status`로 확인한다. 두 엔진이 준비될 때까지 해당 문서의 검색 결과가 일시적으로 비어 있을 수 있다.
+
+### 여러 문서 재처리 및 중단 후 재개
+
+위의 추출 전용 Python과 모델을 준비한다. PowerShell에서 관리자 전용 작업 폴더에 UTF-8 `manifest.json`을 만든다. 논리 문서 ID를 사용하며, 특정 페이지에 전체 OCR이 필요한 경우에만 `ocr_pages`를 넣는다.
+
+```json
+[{"id":"example-rules-a"},{"id":"example-rules-b","ocr_pages":[6]}]
+```
+
+```powershell
+$work = ".verification/docling-work"
+$py = ".verification/docling-env/Scripts/python.exe"
+$local = @("scripts/reprocess_batch.py","--manifest","$work/manifest.json","--work-dir","$work/jobs")
+$db = @("compose","run","--rm","--no-deps","-v","./scripts:/app/scripts:ro","-v","${PWD}/.verification/docling-work:/review","backend","python","/app/scripts/reprocess_batch.py","--manifest","/review/manifest.json","--work-dir","/review/jobs","--username",$admin)
+& $py @local plan
+docker @db export
+& $py @local extract --models .verification/docling-models
+docker @db review
+```
+
+`$admin`에는 활성 관리자 계정명을 넣는다. Linux에서는 호스트 추출기와 컨테이너 사용자가 같은 작업 폴더에서 읽고 쓸 수 있도록 UID 또는 전용 ACL을 설정한다. 로컬 디스크를 사용한다. 이 폴더에는 PDF·추출문·승인 정보가 보관된다. 빈 공간은 대상 원본 크기뿐 아니라 페이지 체크포인트와 최종 청크 JSON까지 고려한다.
+
+`plan`은 대상과 준비된 파일만 표시한다. `extract`는 한 번에 한 문서를 처리하며 문서 사이에 모델을 재사용한다. 원본·파서 버전·장치·배치·강제 OCR 설정이 같은 완료 페이지를 재사용하고 검증 오류가 난 페이지를 재시도한다. 중단됐으면 같은 명령을 다시 실행한다. 문서 교정본은 해당 작업 디렉터리의 `reviewed-pages.json`에 단건과 같은 형식으로 둔다. `review`는 현재 권한·개정과 전체 결과를 읽기 전용으로 검사한다. 원본과 대조한 문서에만 출력된 승인 해시를 목록 항목의 `approve`에 넣는다.
+
+```powershell
+docker @db apply
+# 실패하거나 미처리된 항목 재시도
+docker @db apply --only-failed
+```
+
+각 단계 결과는 `jobs/status/<문서 ID의 SHA-256>/<단계>.json`에 남는다. 동시 개정 충돌은 새 작업 폴더로 내보내 다시 검토한다. CPU 수식 배치 기본값은 1이다. CUDA용 torch를 준비한 서버에서는 먼저 같은 한 페이지를 새 출력 파일로 비교한다. CUDA 기본 배치는 4이며 `--batch-size 1`부터 8까지 지정할 수 있다. `page_timings`의 수식 시간·호출 횟수, 프로세스 최고 RSS와 `peak_cuda_mib`를 확인한다. Qwen을 함께 서비스하면 같은 평가 질문으로 처리 전·중의 응답 지연과 GPU 전체 메모리도 비교한다.
+
+```powershell
+& $py scripts/docling_extract.py --pdf "$job/source.pdf" --models .verification/docling-models --page 26 --device cuda --batch-size 4 --output "$job/gpu-page26.json"
+```

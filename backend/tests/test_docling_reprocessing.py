@@ -1,4 +1,5 @@
 from copy import deepcopy
+from types import SimpleNamespace
 
 import pytest
 
@@ -7,6 +8,9 @@ from api.errors import ApiError
 from api.store.documents import DocumentStore
 from scripts.reprocess_document import inspect
 from scripts.docling_math import Glyph, join_math_glyphs, merge_regions
+from scripts.docling_math import linear_math, native_expression
+from scripts.docling_checkpoint import digest, read_page, write_json
+from scripts.docling_tables import panel_chunks
 
 
 def test_native_text_surrounds_each_replacement_once():
@@ -74,3 +78,56 @@ def test_web_hash_is_unchanged_but_parser_policy_can_create_a_revision():
     first = DocumentStore._document_hash(raw, reprocessing_key="v1")
     assert first != regular and first != DocumentStore._document_hash(raw, reprocessing_key="v2")
     assert first == DocumentStore._document_hash(deepcopy(raw), reprocessing_key="v1")
+
+
+def test_native_math_requires_evidence_for_layout():
+    glyphs = [Glyph("\ue000", (0, 0, 4, 7), 6, 10, "P"),
+              Glyph("\ue001", (3, 5, 6, 8), 8, 7, "i")]
+    assert linear_math(glyphs) == "P_{i}"
+    assert join_math_glyphs(glyphs)[0].text == "P_{i}"
+    assert not native_expression([Glyph("√", (0,0,4,5), 4, 10), *glyphs])
+    # A bar without validated numerator, denominator and extent stays unresolved.
+    assert not native_expression([*glyphs, Glyph("\ue020", (1,1,9,2), 4, 10, "―")])
+    assert not linear_math([Glyph("\ue000", (0,0,4,7), 6, 10)])
+
+
+def test_checkpoint_binds_page_source_and_rejects_partial_or_corrupt_records(tmp_path):
+    path = tmp_path/"page-policy-key"
+    page = {"chunks": [{"page":1, "text":"synthetic"}], "errors": []}
+    write_json(path, {"page":page, "digest":digest([path.name,page])})
+    assert read_page(path) == page
+    other = tmp_path/"another-source"
+    other.write_bytes(path.read_bytes())
+    assert read_page(other) is None
+    path.write_bytes(b"{")
+    assert read_page(path) is None
+    page["errors"] = ["INCOMPLETE_FORMULA"]
+    write_json(path, {"page":page, "digest":digest([path.name,page])})
+    assert read_page(path) is None
+
+
+def test_stacked_table_changes_column_context_and_checks_subrow_alignment():
+    cells, glyphs = [], []
+
+    def add(x, y, w, text):
+        cells.append((x, y, x+w, y+10))
+        for i, value in enumerate(text.splitlines()):
+            top = y+1+4*i
+            if text == "3":
+                top += 2
+            glyphs.append(Glyph(value, (x+1,top,x+4,top+2), top+2, 10))
+
+    for offset, title, unit in [(0,"(1) First","mm"), (30,"(2) Second","kg")]:
+        add(0,offset,40,title)
+        for i, header in enumerate(["Group","Count",unit,"B"]):
+            add(i*10,offset+10,10,header)
+        for i, value in enumerate(["Type","2\n4","7\n8","3"]):
+            add(i*10,offset+20,10,value)
+    table = SimpleNamespace(cells=cells)
+    chunks = panel_chunks(table, "Table 1", ["note"], glyphs)
+    assert len(chunks) == 2
+    assert "(1) First" in chunks[0] and "| Type | 4 | mm | 8 |" in chunks[0]
+    assert "(2) Second" in chunks[1] and "| Type | 2 | kg | 7 |" in chunks[1]
+    assert all("note" in c for c in chunks)
+    glyphs[-2].baseline += 2
+    assert panel_chunks(table, "Table 1", [], glyphs) is None
