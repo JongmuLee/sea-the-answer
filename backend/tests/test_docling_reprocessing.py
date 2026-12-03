@@ -11,7 +11,7 @@ from scripts.docling_math import Glyph, join_math_glyphs, merge_regions
 from scripts.docling_math import linear_math, native_expression
 from scripts.docling_math import RegionReader, native_cell_text, native_dimension_lines
 from scripts.docling_checkpoint import digest, read_page, write_json
-from scripts.docling_tables import nearby_caption, panel_chunks, recover_headers
+from scripts.docling_tables import nearby_caption, panel_chunks, recover_headers, ruled_header_chunks
 
 
 def test_native_cells_preserve_prose_and_require_visible_power_and_radical_bounds():
@@ -31,6 +31,30 @@ def test_native_cells_preserve_prose_and_require_visible_power_and_radical_bound
     assert native_cell_text(mixed) == r"\(L=\sqrt{A}\)" + "\n참고"
     assert not native_cell_text([*root[:-1], glyph("A", 22.2, 10, w=5)])
 
+    marker = [glyph("(", 7, 7, size=6, w=1), glyph("4", 2, 18, size=6, w=2),
+              glyph(")", 4, 18, size=6, w=1)]
+    assert native_cell_text([glyph("A", 1, 10), *marker]) == r"A \(^{(4)}\)"
+    assert not native_cell_text([glyph("A", 1, 10), *marker[:-1]])
+
+
+def test_ruled_headers_keep_merged_values_and_notes_attached_to_columns():
+    primary = (0, 0, 10, 20)
+    heading = (10, 0, 70, 10)
+    subheads = [(x, 10, x+10, 20) for x in range(10, 70, 10)]
+    body = [(0, 20, 10, 30), (10, 20, 30, 30), *[(x, 20, x+10, 30) for x in range(30, 70, 10)]]
+    note = (0, 30, 70, 40)
+    rows = [[primary, heading], subheads, body, [note]]
+    table = SimpleNamespace(bbox=(0, 0, 70, 40), cells=[box for row in rows for box in row],
+                            rows=[SimpleNamespace(cells=row) for row in rows])
+    text = ["Grade", "Strength (MPa)", *list("ABCDEF"), "X", "235", "400", "20", "30", "40",
+            "(비고)\n(1) Note"]
+    glyphs = [Glyph(value, (l+1, t+1, l+2, t+2)) for value,(l,t,_,_) in zip(text, table.cells, strict=True)]
+    parts = ruled_header_chunks(table, "Table 1", glyphs, lambda chars: "".join(g.text for g in chars))
+    assert parts and "Strength (MPa) / A | Strength (MPa) / B" in parts[0]
+    assert "| X | 235 | 235 | 400 |" in parts[0]
+    assert "(1) Note" in parts[0]
+    glyphs.append(Glyph("ambiguous", (8,23,12,25)))
+    assert ruled_header_chunks(table, "Table 1", glyphs, lambda chars: "".join(g.text for g in chars)) is None
 
 def test_ruled_diagonal_recovers_missing_header_without_moving_columns():
     table = SimpleNamespace(

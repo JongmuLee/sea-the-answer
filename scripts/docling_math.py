@@ -48,6 +48,10 @@ def simple_radical(chars):
 SUPERSCRIPT = str.maketrans("0123456789−", "⁰¹²³⁴⁵⁶⁷⁸⁹⁻")
 
 
+def raised_reference(value):
+    return re.fullmatch(r"(?:\([0-9]+\))+", value) is not None
+
+
 def native_cell_text(chars):
     """Preserve mapped cell text, small integer exponents and verified radicals."""
     if not chars or any(g.baseline is None or not g.size or damaged(g.symbol or g.text) for g in chars):
@@ -61,6 +65,20 @@ def native_cell_text(chars):
         elif g.baseline < lines[-1][0].baseline - height * .75:
             return ""
         lines[-1].append(g)
+
+    wrapped_note = ""
+    if len(lines) == 2 and lines[0][-1].text == "(":
+        opening = lines[0][-1]
+        tail = lines[1]
+        value = "(" + "".join(g.symbol or g.text for g in tail)
+        first = lines[0][0]
+        if (raised_reference(value) and opening.size <= .82 * first.size
+                and .22 * height < first.baseline - opening.baseline < .85 * height
+                and all(g.size == opening.size and abs(g.baseline-tail[0].baseline) < 1
+                        and first.box[0]-height <= g.box[0] <= opening.box[2] for g in tail)
+                and tail[0].baseline - first.baseline <= 2.5 * height):
+            wrapped_note = " " + r"\(^{" + value + r"}\)"
+            lines = [lines[0][:-1]]
 
     result = []
     for line in lines:
@@ -86,8 +104,9 @@ def native_cell_text(chars):
             if g.size <= .82 * size and .22 * height < main.baseline - g.baseline < .85 * height:
                 exponent = []
                 shift = g.baseline
-                if not previous or not pieces[-1][-1].isalnum() or gap > .4 * height:
+                if not previous or gap > .85 * height:
                     return ""
+                reference_base = pieces[-1][-1].isalnum() or pieces[-1][-1] in ")}"
                 while i < len(line):
                     small = line[i]
                     if small.size > .82 * size or abs(small.baseline - shift) > .23 * height:
@@ -95,22 +114,26 @@ def native_cell_text(chars):
                     exponent.append(small.symbol or small.text)
                     i += 1
                 power = "".join(exponent)
-                if not re.fullmatch(r"−?[0-9]+", power):
+                if reference_base and raised_reference(power):
+                    pieces.append("^{" + power + "}")
+                elif pieces[-1][-1].isalnum() and gap <= .4 * height and re.fullmatch(r"−?[0-9]+", power):
+                    pieces.append(power.translate(SUPERSCRIPT))
+                else:
                     return ""
-                pieces.append(power.translate(SUPERSCRIPT))
                 previous = line[i-1]
                 continue
             if symbol == "―" or g.size < .84 * size or abs(g.baseline - main.baseline) > .22 * height:
                 return ""
-            if pieces and gap > .3 * height:
+            number_gap = pieces and pieces[-1][-1].isdigit() and symbol[0].isdigit() and gap <= .6 * height
+            if pieces and gap > .3 * height and not number_gap:
                 pieces.append(" ")
             pieces.append(symbol)
             previous = g
             i += 1
         # A full stop between a powered unit and an inverse unit is a product.
         text = re.sub(r"(?<=[²³])\s*[.\u2024]\s*(?=[A-Za-z]+⁻[⁰¹²³⁴⁵⁶⁷⁸⁹])", "·", "".join(pieces))
-        result.append(text if r"\sqrt" not in text else r"\(" + text + r"\)")
-    return "\n".join(result)
+        result.append(r"\(" + text + r"\)" if r"\sqrt" in text or "^{" in text else text)
+    return "\n".join(result) + wrapped_note
 
 
 def linear_math(chars):
@@ -406,6 +429,8 @@ def merge_regions(glyphs, regions, repair, prose):
 
 
 def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, event=None):
+    from docling_tables import nearby_caption, panel_chunks, recover_headers, ruled_header_chunks
+
     heading = f"페이지 {number}"
     review, errors = set(), set()
     def prose(text):
@@ -500,6 +525,40 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
         box = bbox.to_top_left_origin(page_height=height)
         return box.l, box.t, box.r, box.b
 
+    def note_end(item, footer):
+        """Leave tables printed inside a note available as independent regions."""
+        left, top, right, bottom = footer
+        nested_tops = []
+        for other in items:
+            if other is item or other.label.value != "table" or len(other.prov) != 1:
+                continue
+            l, t, r, b = rect(other.prov[0].bbox)
+            if left <= l < r <= right and top < t < b <= bottom:
+                nested_tops.append(t)
+        return min(nested_tops, default=bottom)
+
+    def ruled_table(item, box):
+        if not ruled or item.data.num_cols < 7:
+            return None
+        candidates = [table for table in ruled()
+                      if max(abs(a-b) for a,b in zip(table.bbox[:3],box[:3])) <= 6
+                      and (abs(box[3]-table.bbox[3]) <= 6
+                           or (table.rows[-1].cells[0] and abs(box[3]-table.rows[-1].cells[0][1]) <= 6))]
+        if len(candidates) != 1:
+            return None
+        table = candidates[0]
+        label = item.caption_text(doc).strip() or nearby_caption(box, glyphs, native_cell_text) or heading
+        if damaged(label):
+            return None
+        footer = table.rows[-1].cells[0]
+        end = note_end(item, footer) if footer else table.bbox[3]
+        area = (*table.bbox[:3], end)
+        inside = [g for g in glyphs if g.text.strip() and g.inside(area)]
+        parts = ruled_header_chunks(table, label, inside, native_cell_text)
+        if parts:
+            return area, [{"page": number, "heading": label[:200], "text": part} for part in parts]
+        return None
+
     # Schedule only complex regions; use the same crop key when consuming results.
     for item in items:
         area = rect(item.prov[0].bbox)
@@ -539,8 +598,10 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
             parts = [r"\[" + value + r"\]"]
             label = heading
         else:
-            from docling_tables import nearby_caption
             review.add("CHECK_TABLE_CELLS_AND_UNITS")
+            if region := ruled_table(item, box):
+                regions.append(region)
+                continue
             label = item.caption_text(doc).strip() or nearby_caption(box, glyphs, native_cell_text) or heading
             if damaged(label):
                 captions = []
@@ -554,7 +615,6 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
                                                     for g in join_math_glyphs(line)))
                 label = " ".join(captions).strip() or label
             if ruled and item.data.num_cols >= 6:
-                from docling_tables import panel_chunks
                 candidates = [t for t in ruled() if max(abs(a-b) for a,b in zip(t.bbox,box)) < 8]
                 if len(candidates) == 1:
                     table = candidates[0]
@@ -589,7 +649,6 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
             # Docling may end the box at the data rows. Attach a ruled footer
             # only when its whole width and upper edge match the same table.
             if ruled:
-                from docling_tables import recover_headers
                 matched = [t for t in ruled() if max(abs(a-b) for a,b in zip(t.bbox[:3], box[:3])) <= 6]
                 if len(matched) == 1:
                     recover_headers(matched[0], item.data.table_cells, contained, rect, native_cell_text)
@@ -601,12 +660,13 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
                     if (abs(box[3]-footer[1]) > 6 or footer[1] <= box[1]
                             or footer[0] != t.bbox[0] or footer[2] != t.bbox[2]):
                         continue
-                    chars = [g for g in glyphs if g.inside(footer)]
+                    end = note_end(item, footer)
+                    chars = [g for g in glyphs if g.inside((*footer[:3], end))]
                     note = native_cell_text([g for g in chars if g.text.strip()]) or "".join(
                         repair(g) if damaged(g.text) else g.text for g in join_math_glyphs(chars)).strip()
                     if re.match(r"^\(\s*비\s*고\s*\)|^Notes?\b", note, re.I):
                         notes.append(note)
-                        box = t.bbox
+                        box = (*t.bbox[:3], end)
                         break
             try:
                 parts = table_chunks(item, doc, heading, caption=label, local_notes=notes)

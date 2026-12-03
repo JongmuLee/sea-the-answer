@@ -22,7 +22,7 @@ from docling_checkpoint import digest, read_page, write_json
 
 
 def pipeline_version():
-    return "docling-structure-v5/" + version("docling") + "/" + version("docling-core")
+    return "docling-structure-v6/" + version("docling") + "/" + version("docling-core")
 
 
 def page_group(pending, number, size):

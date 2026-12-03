@@ -666,7 +666,7 @@ docker @db apply --only-failed
 
 일괄 추출의 페이지별 로그는 각 작업 폴더의 `progress.jsonl`에 있다. `--page-batch-size`는 한 번의 Docling 호출로 변환할 연속 쪽 수이며, 기본값은 1이다. `--batch-size`는 수식 이미지의 추론 묶음 크기다. 더 큰 배치를 시험할 때는 동일한 물리 쪽과 새 출력 경로로 시간·메모리·청크를 비교한다.
 
-v5는 원본 글꼴과 좌표로 확인된 표 머리글·단위·수식을 복원한다. 판단이 어려운 영역은 이미지 인식과 원본 검토를 거친다. v5 실행은 이전 버전의 체크포인트를 재사용하지 않는다. 오류가 없는 결과도 적용 전에 원본과 대조한다.
+추출기는 원본 글꼴과 좌표로 확인된 표 머리글·단위·수식을 복원한다. 병합 머리글과 비고가 있는 표는 원본의 각 글자가 하나의 셀에 들어가고 글자 배치를 복원할 수 있을 때 물리 경계에 따라 행을 구성한다. 판단이 어려운 영역은 이미지 인식과 원본 검토를 거친다. v6 실행은 이전 버전의 체크포인트를 재사용하지 않는다. 오류가 없는 결과도 적용 전에 원본과 대조한다.
 
 ```powershell
 & $py scripts/docling_extract.py --pdf "$job/source.pdf" --models .verification/docling-models --page 26 --device cuda --batch-size 4 --output "$job/gpu-page26.json"

@@ -1,7 +1,69 @@
 """Read a ruled table containing stacked panels with different column headings."""
 import re
 
-from api.docling_chunks import pack_table
+from api.docling_chunks import damaged, pack_table
+
+
+def ruled_header_chunks(table, caption, glyphs, render):
+    """Read one ruled grid with merged header cells and a full-width note."""
+    if not caption or len(table.rows) < 4:
+        return None
+    left, top, right, _ = table.bbox
+    first = [box for box in table.rows[0].cells if box]
+    last = [box for box in table.rows[-1].cells if box]
+    if not first or len(last) != 1 or (last[0][0], last[0][2]) != (left, right):
+        return None
+    body_top = max(box[3] for box in first)
+    note_box = last[0]
+    if min(box[3] for box in first) == body_top or body_top >= note_box[1]:
+        return None
+    xs = sorted({x for box in table.cells for x in (box[0], box[2])})
+    ys = sorted({y for box in table.cells for y in (box[1], box[3])})
+    if len(xs) < 8 or len(xs)*len(ys)*len(table.cells) > 2_000_000:
+        return None
+    if not all(box[3] <= body_top or box[1] >= body_top for box in table.cells):
+        return None
+    selected = {box: [] for box in table.cells}
+    for glyph in glyphs:
+        owners = [box for box in table.cells if glyph.inside(box)]
+        if len(owners) != 1:
+            return None
+        selected[owners[0]].append(glyph)
+    values = {box: render(chars) if chars else "" for box, chars in selected.items()}
+    if any(chars and not values[box] for box, chars in selected.items()):
+        return None
+    note = values[note_box]
+    if not re.match(r"^\(\s*비\s*고\s*\)|^Notes?\b", note, re.I):
+        return None
+
+    grid = []
+    for start, end in zip(ys, ys[1:]):
+        if end > note_box[1]:
+            break
+        row = []
+        y = (start+end)/2
+        row_boxes = [box for box in table.cells if box[1] < y < box[3]]
+        for lo, hi in zip(xs, xs[1:]):
+            x = (lo+hi)/2
+            owners = [box for box in row_boxes if box[0] < x < box[2]]
+            if len(owners) != 1:
+                return None
+            row.append(owners[0])
+        grid.append((start, row))
+
+    def cell(box):
+        return values[box].replace("|", r"\|").replace("\n", "<br>")
+
+    headers = [row for y, row in grid if top <= y < body_top]
+    rows = [row for y, row in grid if y >= body_top]
+    if not headers or not rows:
+        return None
+    labels = [" / ".join(cell(box) for box in dict.fromkeys(column) if values[box])
+              for column in zip(*headers)]
+    if not all(labels):
+        return None
+    # A single physical value spanning sibling columns applies to each column.
+    return pack_table(caption + "\n" + note, labels, [[cell(box) for box in row] for row in rows])
 
 
 def nearby_caption(box, glyphs, render):
@@ -20,6 +82,16 @@ def nearby_caption(box, glyphs, render):
         if abs(line[0].box[0]-left) > 10:
             continue
         value = render(line)
+        if not value and all(a.box[0] < b.box[0] and a.box[2] < b.box[2] + 1 for a, b in zip(line, line[1:])):
+            # Edition years are often printed in a different face on the same baseline.
+            parts = [line[0].symbol or line[0].text]
+            for previous, glyph in zip(line, line[1:]):
+                if glyph.box[0]-previous.box[2] > 2:
+                    parts.append(" ")
+                parts.append(glyph.symbol or glyph.text)
+            value = "".join(parts)
+        if damaged(value):
+            continue
         if re.match(r"^(?:표|Table)\s*[0-9]+(?:[.-][0-9]+)*(?:\s|$)", value, re.I):
             captions.append(value)
     return captions[0] if len(captions) == 1 else ""

@@ -47,7 +47,7 @@ def inspect(ticket, result):
             and result["pages"] == list(range(1, result["page_count"]+1)),
             "부분 추출 결과로 문서 전체를 교체할 수 없습니다.")
     require(result["pipeline"].startswith(("docling-structure-v1/", "docling-structure-v2/", "docling-structure-v3/",
-                                            "docling-structure-v4/", "docling-structure-v5/")),
+                                            "docling-structure-v4/", "docling-structure-v5/", "docling-structure-v6/")),
             "지원하지 않는 전처리 버전입니다.")
     chunks = result["chunks"]
     pages = set(result["pages"])
