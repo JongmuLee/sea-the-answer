@@ -34,6 +34,7 @@ def jobs(path, root):
 def run(args):
     items = list(jobs(args.manifest, args.work_dir))
     phase = args.phase
+    page_batch_size = getattr(args, "page_batch_size", 1)
     if phase == "plan":
         return [{"id": doc_id, "directory": str(work), "exported": (work/"snapshot.json").is_file(),
                  "extracted": (work/"extraction.json").is_file()} for doc_id,work,_ in items]
@@ -70,14 +71,15 @@ def run(args):
                     corrections = json.loads(edited.read_bytes()) if edited.exists() else None
                     forced = entry.get("ocr_pages", [])
                     key = digest([ticket["pdf_sha256"], pipeline_version(), corrections, forced,
-                                  args.device, args.batch_size])
+                                  args.device, args.batch_size, page_batch_size])
                     output = work/"extraction.json"
                     if (previous.get("status") == "extracted" and previous.get("key") == key and output.is_file()
                             and sha256(output.read_bytes()).hexdigest() == previous["output_sha256"]):
                         status.update(previous, reused_document=True)
                     else:
                         data = extract(pdf, args.models.resolve(), args.device, forced, corrections=corrections,
-                                       batch_size=args.batch_size, reader=reader, checkpoint=work/"pages")
+                                       batch_size=args.batch_size, reader=reader, checkpoint=work/"pages",
+                                       progress=work/"progress.jsonl", page_batch_size=page_batch_size)
                         write_json(output, data)
                         status.update(status="needs_review" if data["errors"] else "extracted", key=key,
                                       output_sha256=sha256(output.read_bytes()).hexdigest(),
@@ -124,6 +126,7 @@ def main():
     p.add_argument("--models", type=Path)
     p.add_argument("--device", choices=["cpu","cuda"], default="cpu")
     p.add_argument("--batch-size", type=int, choices=range(1,9))
+    p.add_argument("--page-batch-size", type=int, choices=range(1,9), default=1)
     p.add_argument("--only-failed", action="store_true", help="Run outstanding or failed entries in this phase")
     args = p.parse_args()
     if args.phase == "extract" and not args.models:

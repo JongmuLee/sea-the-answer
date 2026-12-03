@@ -10,11 +10,11 @@ def damaged(text):
     return "\ufffd" in text or any(unicodedata.category(c) == "Co" for c in text)
 
 
-def table_chunks(item, doc, heading, limit=900, *, caption=None):
+def table_chunks(item, doc, heading, limit=900, *, caption=None, local_notes=()):
     """Repeat column names (including units) and caption on every row group."""
     caption = caption or item.caption_text(doc).strip() or heading
     notes = [ref.resolve(doc).text for ref in item.footnotes]
-    prefix = "\n".join([caption, *notes])
+    prefix = "\n".join(dict.fromkeys([caption, *notes, *local_notes]))
     grid = item.data.grid
     if not grid or not grid[0]:
         raise ValueError("EMPTY_TABLE")

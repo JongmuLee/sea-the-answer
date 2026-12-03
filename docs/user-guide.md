@@ -609,6 +609,8 @@ docker @run
 
 텍스트층이 있는 페이지에서는 검출한 표와 본문 수식의 좌표에 복원 결과를 넣고 주변 본문은 원본 문자층에서 가져온다. 깨진 글자는 해당 영역을 읽는다. 텍스트층이 비어 있거나 `--ocr-page`로 지정한 페이지는 전체 OCR을 사용한다. `page_timings`에서 물리 페이지별 처리 시간(초), 전체 OCR 여부, 레이아웃·표 분석, 글자 OCR 및 수식 인식 시간을 확인할 수 있다. `conversion_stages`의 시간은 `conversion`에 포함된다.
 
+단건 추출은 출력 파일 옆에 `*.progress.jsonl`을 기록한다. `Get-Content <로그경로> -Wait -Tail 5`로 현재 단계와 완료 상태를 확인한다. 마지막 실행의 `page_started` 뒤에 `page_finished`가 없으면 해당 쪽은 처리 도중 중단됐다. `failed`는 적용을 막는 오류이고, `review_needed`는 원본과 대조할 항목이 있는 쪽이다. 여러 쪽을 한 번에 변환한 시간은 로그의 `stage_finished`에 범위 전체 값으로 남는다. `--checkpoint <폴더>`를 사용하면, 중단 후 같은 명령에서 같은 원본·처리 버전·실행 옵션의 완료 페이지를 재사용한다. 최종 출력이 이미 생성됐다면 재시도 시 새 출력 파일명을 지정한다.
+
 `extraction.json`의 `chunks`, `review`, `errors`를 물리 페이지 기준으로 대조한다. 표는 기준값·부등호·단위·지수가 같은 행에 있는지 확인한다. 본문 수식은 근호와 분모 범위, 첨자, 중복 식과 단위 해석을 확인한다. 사각형이나 PUA 문자가 없어도 OCR이 틀릴 수 있다. `--ocr-page 7`로 OCR을 강제할 수 있다. 특정 페이지만 실험하려면 `--page 6 --page 7`과 **다른 출력 경로**를 사용한다. 부분 실행은 저장용으로 사용할 수 없다. 출력 파일은 덮어쓰지 않는다.
 
 자동 결과가 원본과 다르면 PDF를 직접 보고 해당 페이지 전체를 교정할 수 있다. 아래 구조의 로컬 UTF-8 JSON을 `--reviewed-pages 파일경로`로 전달하고 다시 추출한다. 검토한 페이지의 본문·표·수식을 원래 순서로 모두 기입한다. 아래 예시는 형식을 보여 주는 합성 자료다.
@@ -661,6 +663,10 @@ docker @db apply --only-failed
 ```
 
 각 단계 결과는 `jobs/status/<문서 ID의 SHA-256>/<단계>.json`에 남는다. 동시 개정 충돌은 새 작업 폴더로 내보내 다시 검토한다. CPU 수식 배치 기본값은 1이다. CUDA용 torch를 준비한 서버에서는 먼저 같은 한 페이지를 새 출력 파일로 비교한다. CUDA 기본 배치는 4이며 `--batch-size 1`부터 8까지 지정할 수 있다. `page_timings`의 수식 시간·호출 횟수, 프로세스 최고 RSS와 `peak_cuda_mib`를 확인한다. Qwen을 함께 서비스하면 같은 평가 질문으로 처리 전·중의 응답 지연과 GPU 전체 메모리도 비교한다.
+
+일괄 추출의 페이지별 로그는 각 작업 폴더의 `progress.jsonl`에 있다. `--page-batch-size`는 한 번의 Docling 호출로 변환할 연속 쪽 수이며, 기본값은 1이다. `--batch-size`는 수식 이미지의 추론 묶음 크기다. 더 큰 배치를 시험할 때는 동일한 물리 쪽과 새 출력 경로로 시간·메모리·청크를 비교한다.
+
+v5는 원본 글꼴과 좌표로 확인된 표 머리글·단위·수식을 복원한다. 판단이 어려운 영역은 이미지 인식과 원본 검토를 거친다. v5 실행은 이전 버전의 체크포인트를 재사용하지 않는다. 오류가 없는 결과도 적용 전에 원본과 대조한다.
 
 ```powershell
 & $py scripts/docling_extract.py --pdf "$job/source.pdf" --models .verification/docling-models --page 26 --device cuda --batch-size 4 --output "$job/gpu-page26.json"

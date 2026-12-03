@@ -4,6 +4,74 @@ import re
 from api.docling_chunks import pack_table
 
 
+def nearby_caption(box, glyphs, render):
+    """Recover a numbered caption immediately above the left table edge."""
+    left, top, right, _ = box
+    candidates = [g for g in glyphs if g.baseline is not None and g.text.strip()
+                  and left-5 <= g.box[0] and g.box[2] <= right+6 and 1 <= top-g.baseline <= 16]
+    lines = []
+    for g in sorted(candidates, key=lambda g: g.baseline):
+        if not lines or abs(g.baseline-lines[-1][0].baseline) > 1.4:
+            lines.append([])
+        lines[-1].append(g)
+    captions = []
+    for line in lines:
+        line.sort(key=lambda g: g.box[0])
+        if abs(line[0].box[0]-left) > 10:
+            continue
+        value = render(line)
+        if re.match(r"^(?:표|Table)\s*[0-9]+(?:[.-][0-9]+)*(?:\s|$)", value, re.I):
+            captions.append(value)
+    return captions[0] if len(captions) == 1 else ""
+
+
+def recover_headers(table, cells, glyphs, rect, render):
+    """Use physical header cells to corroborate ambiguous Docling labels."""
+    if len(table.rows) < 3 or not cells or any(cell.column_header for cell in cells):
+        return
+    first = table.rows[0].cells
+    diagonal_recovered = False
+    for cell in cells:
+        if cell.start_row_offset_idx != 0 or cell.bbox is None:
+            continue
+        # A diagonal can divide one ruled cell into two labels without a
+        # vertical grid rule. Keep both labels in that original cell.
+        l, t, r, b = rect(cell.bbox)
+        owners = [box for box in first if box and box[0] <= l <= r <= box[2] and box[1] <= t <= b <= box[3]]
+        if len(owners) != 1:
+            continue
+        left, top, right, bottom = owners[0]
+        if not any(left-1 <= line["x0"] < line["x1"] <= right+1
+                   and top-1 <= line["top"] < line["bottom"] <= bottom+1
+                   and line["x1"]-line["x0"] > .8*(right-left)
+                   and line["bottom"]-line["top"] > .5*(bottom-top) for line in table.page.lines):
+            continue
+        if any(other is not cell and other.bbox and other.start_row_offset_idx == 0
+               and left <= (rect(other.bbox)[0]+rect(other.bbox)[2])/2 <= right for other in cells):
+            continue
+        value = render([g for g in glyphs if g.inside(owners[0])])
+        if value and "\n" in value and re.sub(r"\s+", "", cell.text) in re.sub(r"\s+", "", value):
+            cell.text = " / ".join(value.splitlines())
+            diagonal_recovered = True
+
+    # If a ruled label spans the first two rows, identify the header break
+    # only when the remaining physical rows carry numeric values.
+    leading = [box for box in first if box]
+    header_depth = 1 if diagonal_recovered else 0
+    third_top = min((box[1] for box in table.rows[2].cells if box), default=None)
+    if (len(leading) >= 2 and len(table.rows) >= 4
+            and max(b[3] for b in leading) == third_top
+            and len({b[3] for b in leading}) > 1
+            and max(c.end_row_offset_idx for c in cells) == len(table.rows)):
+        body_rows = [[c.text.strip() for c in cells if c.start_row_offset_idx == row]
+                     for row in range(2, len(table.rows))]
+        if all(sum(bool(re.search(r"\d", value)) for value in row) >= 2 for row in body_rows):
+            header_depth = 2
+    for cell in cells:
+        if cell.end_row_offset_idx <= header_depth:
+            cell.column_header = True
+
+
 def panel_chunks(table, caption, notes, glyphs):
     """Expand physically merged cells; accept multiline values only on aligned baselines."""
     boxes = table.cells

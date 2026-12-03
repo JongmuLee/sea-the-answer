@@ -9,8 +9,80 @@ from api.store.documents import DocumentStore
 from scripts.reprocess_document import inspect
 from scripts.docling_math import Glyph, join_math_glyphs, merge_regions
 from scripts.docling_math import linear_math, native_expression
+from scripts.docling_math import RegionReader, native_cell_text, native_dimension_lines
 from scripts.docling_checkpoint import digest, read_page, write_json
-from scripts.docling_tables import panel_chunks
+from scripts.docling_tables import nearby_caption, panel_chunks, recover_headers
+
+
+def test_native_cells_preserve_prose_and_require_visible_power_and_radical_bounds():
+    def glyph(text, x, y, size=10, w=4, h=6, symbol=None):
+        return Glyph(text, (x,y-h,x+w,y), y, size, symbol)
+
+    cell = [glyph("길", 0, 10), glyph("이", 4, 10), glyph("\ue001", 14, 10, symbol="W"),
+            glyph("(", 24, 10), glyph("m", 28, 10), glyph("m", 32, 10),
+            glyph("2", 36, 7, size=7, w=3, h=4), glyph(")", 39, 10)]
+    assert native_cell_text(cell) == "길이 W (mm²)"
+    assert not native_cell_text([*cell[:-2], glyph("2", 43, 7, size=7, w=3), cell[-1]])
+
+    root = [glyph("L", 0, 10), glyph("=", 5, 10),
+            glyph("\ue010", 12, 11, w=6, h=10, symbol="√"),
+            Glyph("\ue011", (18,1,23,1.5), 7, 10, "―"), glyph("A", 18.2, 10, w=5)]
+    mixed = root + [glyph("참", 0, 25), glyph("고", 5, 25)]
+    assert native_cell_text(mixed) == r"\(L=\sqrt{A}\)" + "\n참고"
+    assert not native_cell_text([*root[:-1], glyph("A", 22.2, 10, w=5)])
+
+
+def test_ruled_diagonal_recovers_missing_header_without_moving_columns():
+    table = SimpleNamespace(
+        rows=[SimpleNamespace(cells=[(0,y,10,y+10), (10,y,20,y+10)]) for y in (0,10,20)],
+        page=SimpleNamespace(lines=[{"x0": 0, "x1": 10, "top": 0, "bottom": 10}]),
+    )
+    first = SimpleNamespace(start_row_offset_idx=0, end_row_offset_idx=1, column_header=False,
+                            bbox=(1,7,4,9), text="Row")
+    second = SimpleNamespace(start_row_offset_idx=0, end_row_offset_idx=1, column_header=False,
+                             bbox=(14,3,16,7), text="Value")
+    glyphs = [Glyph("Column", (7,1,9,3)), Glyph("Row", (1,7,4,9)), Glyph("Value", second.bbox)]
+    render = lambda chars: "\n".join(g.text for g in chars)
+    recover_headers(table, [first, second], glyphs, lambda box: box, render)
+    assert first.text == "Column / Row" and first.column_header
+    assert second.text == "Value" and second.column_header
+
+
+def test_nearby_caption_requires_number_and_table_alignment():
+    box = (10, 30, 100, 90)
+    title = Glyph("표 1.2 시험편 (단위 mm)", (11,15,96,22), 22)
+    distant = Glyph("표 3 다른 표", (11,3,70,10), 10)
+    inline = Glyph("표 4 참조", (25,15,64,22), 22)
+    render = lambda chars: " ".join(g.text for g in chars)
+    assert nearby_caption(box, [distant, title], render) == title.text
+    assert not nearby_caption(box, [inline], render)
+
+
+def test_native_dimension_lines_preserve_signs_values_units_and_order():
+    def row(text, y):
+        return [Glyph(ch, (i*5, y-6, i*5+4, y), y, 10) for i,ch in enumerate(text)]
+
+    chars = row("W≥12.5mm", 10) + row("P≅60mm", 22)
+    rendered = native_dimension_lines(chars)
+    assert r"W & \geq & 12.5\,\mathrm{mm}" in rendered
+    assert r"P & \cong & 60\,\mathrm{mm}" in rendered
+    assert not native_dimension_lines(row("W=√x", 10) + row("P=60mm", 22))
+    chars[-1].baseline -= 2
+    assert not native_dimension_lines(chars)
+
+
+def test_exact_crop_cache_is_mode_sensitive_bounded_and_retries_empty_results():
+    reader = RegionReader(None, "cpu")
+    crop = (True, (12, 12), b"fixture")
+    reader.remember_crop(crop, "")
+    assert reader.cached_crop(crop) is None
+    reader.remember_crop(crop, "A")
+    assert reader.cached_crop(crop) == "A"
+    assert reader.cached_crop((False, *crop[1:])) is None
+    for i in range(1024):
+        reader.remember_crop(i, "value")
+    assert len(reader.crops) == 1024
+    assert reader.cached_crop(crop) is None
 
 
 def test_native_text_surrounds_each_replacement_once():

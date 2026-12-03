@@ -9,6 +9,45 @@ from hashlib import sha256
 from io import BytesIO
 import json
 from pathlib import Path
+import re
+
+from api.docling_chunks import damaged
+
+
+def simple_text_page(page, layer, source):
+    """Recognize plain, single-column native prose conservatively."""
+    import pypdfium2.raw as raw
+
+    if (page.get_rotation() != 0 or damaged(source) or len(source) < 250
+            or re.search(r"\b(table|fig(?:ure)?|appendix)\b|(?:^|\s)(?:표|그림)\s*\d|[=<>≤≥√∑∫²³]", source, re.I)):
+        return False
+    for obj in page.get_objects(max_depth=1):
+        if obj.type != raw.FPDF_PAGEOBJ_TEXT:
+            return False
+        matrix = obj.get_matrix()
+        if matrix.a <= 0 or matrix.d <= 0 or abs(matrix.b) > .001 * matrix.a:
+            return False
+        if re.search(r"(math|eqn|symbol)", obj.get_font().get_base_name(), re.I):
+            return False
+    boxes = [layer.get_rect(i) for i in range(layer.count_rects())]
+    lines = []
+    for box in sorted(boxes, key=lambda b: (-(b[1]+b[3])/2, b[0])):
+        if not lines or abs((box[1]+box[3]-lines[-1][0][1]-lines[-1][0][3])/2) > 2:
+            lines.append([])
+        lines[-1].append(box)
+    if len(lines) < 5:
+        return False
+    for line in lines:
+        ordered = sorted(line)
+        if any(b[0]-a[2] > 18 for a,b in zip(ordered, ordered[1:])):
+            return False
+    # A common right margin allows indented paragraphs and numbered clauses.
+    wide = [(min(b[0] for b in line), max(b[2] for b in line)) for line in lines]
+    wide = [(left, right) for left, right in wide if right-left >= page.get_width()*.45]
+    if len(wide) < 5 or len(wide) < .7*len(lines):
+        return False
+    lefts, rights = zip(*wide)
+    return max(lefts)-min(lefts) <= page.get_width()*.08 and max(rights)-min(rights) <= 8
 
 
 class NativeFonts:

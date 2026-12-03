@@ -46,7 +46,9 @@ def inspect(ticket, result):
     require(type(result["page_count"]) is int and 1 <= result["page_count"] <= 1000
             and result["pages"] == list(range(1, result["page_count"]+1)),
             "부분 추출 결과로 문서 전체를 교체할 수 없습니다.")
-    require(result["pipeline"].startswith(("docling-structure-v1/", "docling-structure-v2/", "docling-structure-v3/")), "지원하지 않는 전처리 버전입니다.")
+    require(result["pipeline"].startswith(("docling-structure-v1/", "docling-structure-v2/", "docling-structure-v3/",
+                                            "docling-structure-v4/", "docling-structure-v5/")),
+            "지원하지 않는 전처리 버전입니다.")
     chunks = result["chunks"]
     pages = set(result["pages"])
     require(chunks and sum(len(c["text"]) for c in chunks) <= 2_000_000, "추출 본문 길이를 확인해 주세요.")
