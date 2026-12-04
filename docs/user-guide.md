@@ -695,6 +695,8 @@ docker @db apply --only-failed
 
 단건 검증 명령에 `--page-timeout 180 --checkpoint "$job/page-checkpoints" --progress "$job/progress.jsonl"`을 추가하면 180초를 넘긴 페이지를 `PAGE_TIMEOUT`으로 기록하고 다음 페이지를 처리한다. 페이지 변환 배치 크기는 기본값 1을 사용한다. 중단 후에는 같은 체크포인트와 새 `--output` 경로로 실행한다. 처리에 성공한 쪽을 불러오고 실패한 쪽은 다시 시도한다. 수동 교정본을 합칠 때는 제한 없는 기존 교정 명령을 사용한다.
 
+CPU 단일 쪽 분석에서 번호가 있는 원본 표의 모든 셀을 복원하고 Docling이 검출한 표 영역과 일대일로 맞출 수 있으면, 레이아웃 분석 결과와 원본 격자로 청크를 생성한다. 로그의 `verified_grid`가 이 경로를 표시한다. 영역이 불일치하면 표 모델로 다시 분석하며, `layout_retry`에 그 여부가 기록된다. 단건 추출 또는 일괄 `extract`에서 `--accurate-tables`를 지정하면 Docling 경로에서 표 모델을 사용한다. v10은 이전 버전 또는 다른 표 처리 옵션의 체크포인트를 재사용하지 않는다.
+
 ```powershell
 & $py scripts/docling_extract.py --pdf "$job/source.pdf" --models .verification/docling-models --page 26 --device cuda --batch-size 4 --output "$job/gpu-page26.json"
 ```

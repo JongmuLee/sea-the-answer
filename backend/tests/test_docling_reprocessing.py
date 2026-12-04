@@ -1,4 +1,5 @@
 from copy import deepcopy
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -7,6 +8,7 @@ from api.docling_chunks import damaged, pack_table, reviewed_chunks
 from api.errors import ApiError
 from api.store.documents import DocumentStore
 from scripts.reprocess_document import inspect
+from scripts import docling_math
 from scripts.docling_math import Glyph, fraction_note, join_math_glyphs, merge_regions, positioned_cell_text
 from scripts.docling_math import linear_math, native_expression
 from scripts.docling_math import RegionReader, native_cell_text, native_dimension_lines
@@ -102,6 +104,41 @@ def test_nearby_caption_requires_number_and_table_alignment():
     render = lambda chars: " ".join(g.text for g in chars)
     assert nearby_caption(box, [distant, title], render) == title.text
     assert not nearby_caption(box, [inline], render)
+
+
+def test_layout_must_confirm_all_source_grids_before_omitting_table_inference(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(docling_math.__file__).parent))
+    left, top, right, bottom = (5, 30, 85, 70)
+    box = (left, top, right, bottom)
+    rows = [[(x, y, x+40, y+10) for x in (5, 45)] for y in (30, 40, 50, 60)]
+    table = SimpleNamespace(bbox=box, cells=[cell for row in rows for cell in row],
+                            rows=[SimpleNamespace(cells=row) for row in rows])
+    title = Glyph("Table 1 Test limits", (5, 12, 58, 25), 25, 10)
+    vals = ["Length (mm)", "Temperature (°C)", "10", "-20", "15", "-30", "20", "-40"]
+    glyphs = [title, *[Glyph(value, (l+1, t+1, l+12, t+7), t+7, 10)
+                      for value, (l,t,_,_) in zip(vals, table.cells, strict=True)]]
+    monkeypatch.setattr(docling_math, "positioned_glyphs", lambda page, fonts: glyphs)
+    page = SimpleNamespace(get_rotation=lambda: 0, get_height=lambda: 100)
+    verified = docling_math.prepare_numbered_grids(page, {}, [table])
+    assert verified is not None
+    provenance = SimpleNamespace(page_no=6, bbox=SimpleNamespace(to_top_left_origin=lambda **kwargs:
+                                 SimpleNamespace(l=left, t=top, r=right, b=bottom)))
+    item = SimpleNamespace(label=SimpleNamespace(value="table"), prov=[provenance],
+                           self_ref="#/tables/0")
+    reader = docling_math.RegionReader(None, "cpu")
+
+    def extract(items, physical=verified):
+        doc = SimpleNamespace(iterate_items=lambda: ((i, 0) for i in items))
+        return docling_math.native_chunks(page, 6, "", doc, reader, {}, lambda: [table],
+                                          verified_grids=physical)
+
+    chunks, review, errors = extract([item])
+    assert not errors and "CHECK_TABLE_CELLS_AND_UNITS" in review
+    assert any(c["page"] == 6 and "| 15 | -30 |" in c["text"] for c in chunks)
+    with pytest.raises(docling_math.UnverifiedRuledTables):
+        extract([])
+    with pytest.raises(docling_math.UnverifiedRuledTables):
+        extract([item, SimpleNamespace(label=item.label, prov=item.prov, self_ref="#/tables/1")])
 
 
 def test_native_dimension_lines_preserve_signs_values_units_and_order():

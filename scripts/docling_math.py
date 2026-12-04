@@ -781,7 +781,33 @@ def native_ruled_page(page, number, fonts, ruled):
     return merge_regions(glyphs, [(table.bbox, table_blocks)], lambda g: g.symbol or g.text, prose)
 
 
-def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, event=None):
+class UnverifiedRuledTables(ValueError):
+    """The layout result did not corroborate the physical tables."""
+
+
+def prepare_numbered_grids(page, fonts, tables):
+    """Require each detected physical grid to have its own caption and complete cells."""
+    from docling_tables import nearby_caption, ruled_header_chunks
+
+    if page.get_rotation() or not tables:
+        return None
+    glyphs = positioned_glyphs(page, fonts)
+    grids = {}
+    for table in tables:
+        box = table.bbox
+        caption = nearby_caption(box, glyphs, native_cell_text)
+        inside = [g for g in glyphs if g.text.strip() and g.inside(box)]
+        try:
+            parts = ruled_header_chunks(table, caption, inside, positioned_cell_text, allow_flat=True)
+        except ValueError:
+            return None
+        if not parts or box in grids:
+            return None
+        grids[box] = caption, parts
+    return glyphs, grids
+
+
+def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, event=None, verified_grids=None):
     from docling_tables import nearby_caption, panel_chunks, recover_headers, ruled_header_chunks, table_note_start
 
     heading = f"페이지 {number}"
@@ -794,11 +820,13 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
 
     items = [item for item, _ in doc.iterate_items() if item.label.value in ("table", "formula")
              and any(p.page_no == number for p in item.prov)]
+    if verified_grids is not None and not any(item.label.value == "table" for item in items):
+        raise UnverifiedRuledTables()
     if not items and not damaged(source):
         return prose(source), {"CHECK_NATIVE_READING_ORDER"}, errors
 
     height = page.get_height()
-    glyphs = positioned_glyphs(page, fonts)
+    glyphs = positioned_glyphs(page, fonts) if verified_grids is None else verified_grids[0]
 
     images, cache = {}, {}
     pending = {}
@@ -937,6 +965,8 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
                 nested_tops.append(t)
         return min(nested_tops, default=bottom)
 
+    used_grids = set()
+
     def ruled_table(item, box):
         if not ruled:
             return None
@@ -970,8 +1000,14 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
             footer = None
         end = note_end(item, footer) if footer else table.bbox[3]
         area = (*table.bbox[:3], end)
-        inside = [g for g in glyphs if g.text.strip() and g.inside(area)]
-        parts = ruled_header_chunks(table, label, inside, positioned_cell_text, allow_flat=bool(numbered))
+        if verified_grids is None:
+            inside = [g for g in glyphs if g.text.strip() and g.inside(area)]
+            parts = ruled_header_chunks(table, label, inside, positioned_cell_text, allow_flat=bool(numbered))
+        else:
+            if not numbered or area != table.bbox or area in used_grids or area not in verified_grids[1]:
+                return None
+            label, parts = verified_grids[1][area]
+            used_grids.add(area)
         if parts:
             return area, [{"page": number, "heading": label[:200], "text": part} for part in parts]
         return None
@@ -984,6 +1020,10 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
             region = ruled_table(item, rect(item.prov[0].bbox))
             if region:
                 ruled_regions[item.self_ref] = region
+    if verified_grids is not None and (used_grids != verified_grids[1].keys() or any(
+        item.label.value == "table" and item.self_ref not in ruled_regions for item in items
+    )):
+        raise UnverifiedRuledTables()
     items = [item for item in items if item.label.value != "formula" or len(item.prov) != 1
              or not any(box[0] <= l and box[1] <= t and r <= box[2] and b <= box[3]
                         for box, _ in ruled_regions.values() for l, t, r, b in [rect(item.prov[0].bbox)])]

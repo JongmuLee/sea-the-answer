@@ -16,13 +16,14 @@ from uuid import uuid4
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from api.docling_chunks import damaged, page_chunks, reviewed_chunks
 from api.rag_preprocessing import preprocess_sections
-from docling_math import RegionReader, native_chunks, native_ruled_page
+from docling_math import (RegionReader, UnverifiedRuledTables, native_chunks, native_ruled_page,
+                          prepare_numbered_grids)
 from docling_native import NativeFonts
 from docling_checkpoint import digest, read_page, write_json
 
 
 def pipeline_version():
-    return "docling-structure-v9.1/" + version("docling") + "/" + version("docling-core")
+    return "docling-structure-v10/" + version("docling") + "/" + version("docling-core")
 
 
 def page_group(pending, number, size):
@@ -33,15 +34,26 @@ def page_group(pending, number, size):
     return result
 
 
-@lru_cache(maxsize=2)
-def converter(models, device, use_ocr):
+def has_table_image(page, tables, image_type):
+    height = page.get_height()
+    for obj in page.get_objects(max_depth=2):
+        if obj.type == image_type:
+            left, bottom, right, top = obj.get_bounds()
+            if any(left < r and right > l and height-top < b and height-bottom > t
+                   for l, t, r, b in (table.bbox for table in tables)):
+                return True
+    return False
+
+
+@lru_cache(maxsize=3)
+def converter(models, device, use_ocr, use_table_model=True):
     from docling.datamodel.accelerator_options import AcceleratorOptions
     from docling.datamodel.base_models import InputFormat
     from docling.datamodel.pipeline_options import EasyOcrOptions, PdfPipelineOptions
     from docling.document_converter import DocumentConverter, PdfFormatOption
     options = PdfPipelineOptions(
         artifacts_path=models, enable_remote_services=False, allow_external_plugins=False,
-        do_ocr=use_ocr, do_table_structure=True, do_formula_enrichment=use_ocr,
+        do_ocr=use_ocr, do_table_structure=use_table_model, do_formula_enrichment=use_ocr,
         accelerator_options=AcceleratorOptions(device=device),
         ocr_options=EasyOcrOptions(lang=["ko", "en"], force_full_page_ocr=use_ocr,
                                    download_enabled=False, model_storage_directory=str(models / "EasyOcr")))
@@ -63,10 +75,11 @@ def missing_source_words(source, blocks):
 
 
 def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_size=None, reader=None,
-            checkpoint=None, progress=None, page_batch_size=1, notify=None):
+            checkpoint=None, progress=None, page_batch_size=1, notify=None, accurate_tables=False):
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
     import pypdfium2 as pdfium
+    from pypdfium2.raw import FPDF_PAGEOBJ_IMAGE
     import torch
     from docling.datamodel.base_models import DocumentStream
     from docling.datamodel.settings import settings
@@ -142,14 +155,14 @@ def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_
     fonts = NativeFonts(pdf)
     page_times = {}
 
-    def convert(numbers, use_ocr):
+    def convert(numbers, use_ocr, use_table_model=True):
         began = perf_counter()
-        emit("stage_started", stage="conversion", pages=numbers, full_ocr=use_ocr)
+        emit("stage_started", stage="conversion", pages=numbers, full_ocr=use_ocr, table_model=use_table_model)
         previous = settings.debug.profile_pipeline_timings
         settings.debug.profile_pipeline_timings = True
         try:
-            result = converter(models, device, use_ocr).convert(DocumentStream(name="source.pdf", stream=BytesIO(pdf)),
-                                                 page_range=(numbers[0], numbers[-1]))
+            result = converter(models, device, use_ocr, use_table_model).convert(
+                DocumentStream(name="source.pdf", stream=BytesIO(pdf)), page_range=(numbers[0], numbers[-1]))
         finally:
             settings.debug.profile_pipeline_timings = previous
         if result.status.value != "success" or set(result.document.pages) != set(numbers):
@@ -158,14 +171,14 @@ def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_
                           if k in ("layout", "table_structure", "ocr", "doc_enrich")}
         scope = "page" if len(numbers) == 1 else "batch"
         emit("stage_finished", stage="conversion", pages=numbers, seconds=round(perf_counter()-began, 3),
-             stages=timings, scope=scope)
+             stages=timings, scope=scope, table_model=use_table_model)
         return result.document, timings if scope == "page" else {}
 
     chunks, reviews, failures = [], {}, {}
     policy = pipeline_version()
     def checkpoint_path(number):
         return checkpoint / digest([source_hash, policy, number, number in ocr, device, batch_size,
-                                    page_batch_size])
+                                    page_batch_size, accurate_tables])
 
     pending = set(selected) - simple - ocr - edits.keys()
     if checkpoint and page_batch_size > 1:
@@ -205,6 +218,7 @@ def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_
                 continue
             stages, layout_seconds = {}, 0.
             grid_seconds = 0.
+            layout_retry = False
             path = "native_text" if number in simple else "docling"
             structure_start = None
             before = reader.times.copy()
@@ -217,13 +231,25 @@ def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_
             @lru_cache(maxsize=1)
             def mappings():
                 return fonts.page(number) if damaged(native_text[number]) else {}
+
+            def chunks_from_layout(document, verified_grids=None):
+                with closing(source[number-1]) as page:
+                    return native_chunks(
+                        page, number, native_text[number], document, reader, mappings(), ruled,
+                        verified_grids=verified_grids,
+                        event=lambda stage, **data: emit("stage_started", page=number, stage=stage, **data))
+
             try:
                 native_grid = None
+                verified_grids = None
                 if number not in simple and not use_ocr and page_batch_size == 1:
                     emit("stage_started", stage="native_grid", page=number)
                     tick = perf_counter()
                     with closing(source[number-1]) as page:
                         native_grid = native_ruled_page(page, number, mappings, ruled)
+                        if (not native_grid and device == "cpu" and not accurate_tables and ruled.cache_info().currsize
+                                and ruled() and not has_table_image(page, ruled(), FPDF_PAGEOBJ_IMAGE)):
+                            verified_grids = prepare_numbered_grids(page, mappings(), ruled())
                     grid_seconds = perf_counter() - tick
                 if number in simple:
                     emit("stage_started", stage="native_text", page=number)
@@ -239,11 +265,31 @@ def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_
                     if any(r"\frac" in chunk["text"] for chunk in blocks):
                         review.add("CHECK_FORMULA_STRUCTURE")
                 else:
-                    if number not in batch_pages:
+                    if verified_grids is not None:
+                        tick = perf_counter()
+                        try:
+                            candidate, stages = convert([number], False, False)
+                        except (RuntimeError, ValueError, MemoryError):
+                            candidate = None
+                        layout_seconds = perf_counter() - tick
+                        if candidate is not None:
+                            structure_start = perf_counter()
+                            emit("stage_started", stage="structure", page=number)
+                            try:
+                                blocks, review, errors = chunks_from_layout(candidate, verified_grids)
+                            except UnverifiedRuledTables:
+                                pass
+                            else:
+                                path = "verified_grid"
+                                batch_pages = [number]
+                        layout_retry = path != "verified_grid"
+                        if layout_retry:
+                            emit("stage_failed", stage="conversion", pages=[number], code="UNVERIFIED_RULED_LAYOUT")
+                    if path != "verified_grid" and number not in batch_pages:
                         group = [number] if use_ocr else page_group(pending, number, page_batch_size)
                         tick = perf_counter()
                         try:
-                            doc, stages = convert(group, use_ocr)
+                            doc, full_stages = convert(group, use_ocr)
                         except (RuntimeError, ValueError, MemoryError):
                             if len(group) == 1:
                                 raise
@@ -251,23 +297,23 @@ def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_
                             group = [number]
                             if device == "cuda":
                                 torch.cuda.empty_cache()
-                            doc, stages = convert(group, use_ocr)
+                            doc, full_stages = convert(group, use_ocr)
                         batch_pages = group
-                        layout_seconds = perf_counter() - tick
-                    structure_start = perf_counter()
-                    emit("stage_started", stage="structure", page=number)
-                    if use_ocr:
-                        blocks, review, errors = page_chunks(doc, number)
-                        review.add("CHECK_OCR_AGAINST_PAGE")
-                        if "CHECK_FORMULA_STRUCTURE" in review:
-                            errors.add("VERIFY_OCR_FORMULA_AGAINST_SOURCE")
-                        if missing_source_words(native_text[number], blocks):
-                            errors.add("SOURCE_TEXT_LOSS")
-                    else:
-                        with closing(source[number-1]) as page:
-                            blocks, review, errors = native_chunks(
-                                page, number, native_text[number], doc, reader, mappings(), ruled,
-                                event=lambda stage, **data: emit("stage_started", page=number, stage=stage, **data))
+                        layout_seconds += perf_counter() - tick
+                        for stage, seconds in full_stages.items():
+                            stages[stage] = round(stages.get(stage, 0.) + seconds, 3)
+                    if path != "verified_grid":
+                        structure_start = perf_counter()
+                        emit("stage_started", stage="structure", page=number)
+                        if use_ocr:
+                            blocks, review, errors = page_chunks(doc, number)
+                            review.add("CHECK_OCR_AGAINST_PAGE")
+                            if "CHECK_FORMULA_STRUCTURE" in review:
+                                errors.add("VERIFY_OCR_FORMULA_AGAINST_SOURCE")
+                            if missing_source_words(native_text[number], blocks):
+                                errors.add("SOURCE_TEXT_LOSS")
+                        else:
+                            blocks, review, errors = chunks_from_layout(doc)
             except (ValueError, RuntimeError, OSError, MemoryError) as exc:
                 blocks, review, errors = [], set(), {"PAGE_PROCESSING_FAILED:" + type(exc).__name__}
             structure_seconds = perf_counter()-structure_start if structure_start is not None else 0.
@@ -278,7 +324,7 @@ def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_
                                   "conversion": round(layout_seconds, 3), "conversion_stages": stages,
                                   "structure": round(structure_seconds, 3),
                                   "conversion_pages": batch_pages if layout_seconds else [],
-                                  "path": path, "native_grid": round(grid_seconds, 3),
+                                  "path": path, "native_grid": round(grid_seconds, 3), "layout_retry": layout_retry,
                                   "full_ocr": use_ocr,
                                   **{k: round(v-before[k], 3) for k,v in reader.times.items()}}
             if errors:
@@ -313,6 +359,7 @@ def main():
     parser.add_argument("--ocr-page", type=int, action="append", default=[])
     parser.add_argument("--page", type=int, action="append")
     parser.add_argument("--page-batch-size", type=int, choices=range(1,9), default=1)
+    parser.add_argument("--accurate-tables", action="store_true", help="Use the table model on the Docling path")
     parser.add_argument("--checkpoint", type=Path)
     parser.add_argument("--page-timeout", type=int, help="Terminate and record a page exceeding this many seconds")
     parser.add_argument("--progress", type=Path)
@@ -338,7 +385,7 @@ def main():
                json.loads(args.reviewed_pages.read_text(encoding="utf-8-sig")) if args.reviewed_pages else None,
                batch_size=args.batch_size, checkpoint=args.checkpoint,
                progress=args.progress or args.output.with_suffix(".progress.jsonl"),
-               page_batch_size=args.page_batch_size, **options)
+               page_batch_size=args.page_batch_size, accurate_tables=args.accurate_tables, **options)
     with args.output.open("xb") as file:
         file.write(json.dumps(data, ensure_ascii=False).encode("utf-8"))
     print(json.dumps({key: data[key] for key in ("pages", "errors", "review", "seconds", "peak_cuda_mib")}))
