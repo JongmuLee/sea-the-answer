@@ -427,3 +427,10 @@ processing 중 프로세스가 죽으면 PG 세션 잠금 해제 후 재획득�
 ## 구조화된 보고서 양식
 
 `report_meta.body.formType`은 daily, voyage, fuel, arrival, departure 중 하나다. values는 단일 입력값, tables는 양식 섹션 순서별 행 배열, notes는 검토 메모, recordIds는 선택한 운항 기록 ID다. language는 본문 생성 시의 양식 언어이며 sample은 가상 기록 포함 여부다. 제목·본문·문서 근거·버전·승인 상태는 기존 보고서 저장 방식을 사용한다. 기존 자유 본문 보고서는 그대로 열린다.
+## 대화 중 보고서 제안 (2026-12-01)
+
+보고서 연속 수정은 응답 JSON의 선택적 초안 식별자와 확인 대기 정보로 연결한다. 새 DB 테이블이나 마이그레이션은 필요하지 않다.
+
+기존 queries.response JSON에 reportScope, reportDraft, reportContext가 선택적으로 저장된다. 보고서 제안과 확인에 포함된 문서 ID는 이력을 읽거나 후속 제안을 만들 때 다시 검사한다. 열람 권한이 바뀐 근거가 포함된 답변은 대화 이력에서 열 수 없다. 기존 reports 레코드는 사용자가 편집기에서 저장할 때 갱신된다. 필드별 동작은 [통합 답변 명세](specs/integrated-answer.md)에 정리했다.
+
+보고서 제안의 선택 필드 `contextParts`는 인용문과 그 출처를 `{text, documentId}` 형태로 보존한다. 계산 결과 발췌에는 문서 ID가 없다. 문서 선택이 바뀌면 남은 조각으로 `contextNote`를 다시 구성한다. 이전 형식에서 출처를 분리할 수 없는 발췌는 문서를 제외할 때 함께 비운다. `trimmedDates`는 첫날 또는 마지막 날을 잘라 기간 경계가 이동한 경우 복구에 사용할 날짜다. 기존 질의 JSON을 그대로 읽을 수 있으며 데이터베이스 마이그레이션은 필요하지 않다.

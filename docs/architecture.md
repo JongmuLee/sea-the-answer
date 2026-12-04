@@ -2,7 +2,7 @@
 
 ## LLM 도구 선택 (2026-11-12 초안)
 
-`/api/ask`의 자동 질문은 `question_router.answer()`에서 문서 검색(`DocumentStore.search`)과 도구 선택 모델 호출(`tool_planner.plan`)을 병렬로 실행한다. 도구 정의·인자 스키마는 `tools/registry.py`와 `tools/schemas.py` 한곳에 있고, `tools/execution.py`가 모델이 낸 선박·문서·항구 표기와 기간 표현을 등록 목록·열람 권한·`question_intent.date_slots`로 바꾼 뒤 기존 실행기(`question_workflows.execute`, `navigation_query.try_answer(planned=…)`, `dataset_status.answer(scope_text=…)`, `ToolStore`)를 호출한다. 데이터 도구가 없으면 같은 검색 결과로 문서 답변을 만든다. 실행한 도구는 응답 `routing.toolCalls`에 남는다. 기존 규칙 우선 경로는 `legacy_answer()`로 남아 `HAEDAP_QUESTION_ROUTER=legacy`일 때만 쓴다. 계약은 [통합 답변 명세](specs/integrated-answer.md), 결정은 [ADR 0024](adr/0024-llm-tool-selection.md).
+`/api/ask`의 자동 질문은 `question_router.answer()`에서 문서 검색(`DocumentStore.search`)과 도구 선택 모델 호출(`tool_planner.plan`)을 병렬로 실행한다. 하이브리드 검색 안에서도 OpenSearch 어휘 검색과 E5·Chroma 벡터 검색을 동시에 실행하고 결과를 RRF로 합친다(`rag_search.search`). 도구 정의·인자 스키마는 `tools/registry.py`와 `tools/schemas.py` 한곳에 있고, `tools/execution.py`가 모델이 낸 선박·문서·항구 표기와 기간 표현을 등록 목록·열람 권한·`question_intent.date_slots`로 바꾼 뒤 기존 실행기(`question_workflows.execute`, `navigation_query.try_answer(planned=…)`, `dataset_status.answer(scope_text=…)`, `ToolStore`)를 호출한다. 데이터 도구가 없으면 같은 검색 결과로 문서 답변을 만든다. 실행한 도구는 응답 `routing.toolCalls`에 남는다. 기존 규칙 우선 경로는 `legacy_answer()`로 남아 `HAEDAP_QUESTION_ROUTER=legacy`일 때만 쓴다. 계약은 [통합 답변 명세](specs/integrated-answer.md), 결정은 [ADR 0024](adr/0024-llm-tool-selection.md).
 
 ```mermaid
 flowchart LR
@@ -360,3 +360,7 @@ worker는 모든 열람 범위의 활성 문서를 색인하는 서버 내부 �
 ### 2026-11-09 기본 문서 확장
 
 `api/knowledge_update.py`는 기존 bootstrap 트랜잭션에서 기존 문서를 테스트용으로 표시하고, `knowledge/mepc-2026.json`의 10건과 원본 PDF를 등록한다. 원본은 준비 시 추출하며 런타임 PDF/OCR 의존성을 추가하지 않는다. settings 완료 키로 반복 실행을 방지한다. 원본 개정 ID·참조를 보존하고 변경된 활성 제목은 기존 색인 outbox에 다시 기록한다.
+
+### 통합 질문에서 보고서 초안 제안
+
+`report_plan`은 기존 모델 연결을 사용해 현재 요청을 편집할 양식, 작업, 원문에서 가져올 값으로 나눈다. `report_events`는 접안·이안·항해 시작·종료·도착 예정 시각을 처리한다. `report_conversation`이 소유자와 대화가 확인된 이전 제안에서 시작해 변경을 검증하고, 연결 기록을 다시 선택해 합계를 계산한다. 편집기와 질문 화면은 같은 제안으로 양식을 구성한다. 저장과 PDF 다운로드는 편집기에서 사용자가 실행한다.

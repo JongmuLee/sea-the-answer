@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, model_validator
 from . import config, dataset_status, llm, navigation_query, question_intent, question_workflows, tool_planner
 from tools import execution as tool_dispatch
 from tools import calculation_context
-from . import question_catalog, question_requests, workspace_help
+from . import question_catalog, question_requests, report_conversation, workspace_help
 from .dataset_intent import DATASETS, inventory_request, sources
 from .errors import ApiError, require
 from .question_intent import explanation_request
@@ -161,6 +161,8 @@ def previous_summary(ctx):
     if not isinstance(prior,dict):return None
     conversation=ctx.body.get('conversationId')
     if conversation and prior.get('conversationId',prior.get('id'))!=conversation:return None
+    if any(not ctx.db.can_read_document(ctx.user,doc_id) for doc_id in question_requests.report_source_ids(prior)):
+        return None
     sources=[*prior.get('evidence',[]),*prior.get('relatedEvidence',[])]
     if any(not ctx.db.can_read_document(ctx.user,item['document_id']) for item in sources
            if isinstance(item,dict) and item.get('document_id')):return None
@@ -243,6 +245,7 @@ def answer_document_request(ctx,q,documents):
     return finalize(ctx,result,{'method':'explicit_scope','route':'selected_document','documentIds':ids})
 
 
+
 def answer(ctx):
     body,q=validate_request(ctx)
     requested_language=question_requests.language_request(q)
@@ -262,19 +265,9 @@ def answer(ctx):
         old_years=old_scope.get('years') or [p['start'][:4] for p in old_scope.get('periods',[])]
         draft_year=int(old_years[0]) if len(set(old_years))==1 and re.search(r'그해|그 해|같은 해|that year',q,re.I) else None
         draft=question_requests.report_request(q,follow_kind,draft_year)
-        if draft:
-            try:
-                ships=question_requests.named_ships(q,ctx.db.ships())
-            except ValueError:
-                ships=[]
-            if len(ships)==1:
-                draft['shipId']=ships[0]['id']
-                draft['values'].update(ship=ships[0]['name'],imo=ships[0].get('imo') or '')
-            question_requests.enrich_draft(ctx,draft,q)
-            en=body.get('language')=='en' or body.get('language','auto')=='auto' and not re.search('[가-힣]',q)
-            draft['language']='en' if en else 'ko'
-            return save(ctx,{'task':'report_draft','status':'completed','reportDraft':draft},
-                {'method':'rules','route':'report_draft'})
+        result,method=report_conversation.proposal(ctx,q,prior,draft,draft_year,config.llm_settings())
+        if result is not None:
+            return save(ctx,result,{'method':method,'route':result.get('task','clarify')})
         record_query=q
         pending=prior.get('pendingRecordRequest',{})
         if pending.get('field')=='ship' and len(q)<100:

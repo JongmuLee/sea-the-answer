@@ -7,7 +7,8 @@ import * as helpers from '../components/common';
 export function createOperationsViews(model, views) {
   const noop = () => {};
   const { state, currentShip, records, metrics, canWrite, isAdmin } = model;
-  const { esc, I, btn, badge, n, options, head, notice, empty, stat } = helpers;
+  const { btn, badge, n, options, head, empty, stat } = helpers;
+  const seriesColor = (index) => ['#167d83', '#667a9a', '#ae7230'][index] || `hsl(${(index * 137.5) % 360} 50% 40%)`;
   const metricLabels = {
     fuel: ['연료 소비량', 't'],
     emission: ['CO₂ 배출량', 't CO₂'],
@@ -33,11 +34,12 @@ export function createOperationsViews(model, views) {
     to = state.to,
   ) {
     const lists = ids.map((id) =>
-        source.filter((r) => r.ship === id && r.date >= from && r.date <= to),
+        source.filter((r) => r.ship === id && r.date >= from && r.date <= to)
+          .sort((a, b) => a.date.localeCompare(b.date)),
       ),
       dates = [...new Set(lists.flat().map((r) => r.date))].sort();
     if (!dates.length)
-      return empty('이 기간의 기록이 없어요', '선박과 기간을 확인하거나 기록을 등록해 주세요.');
+      return empty('이 기간의 기록이 없어요', '선박과 조회 기간을 확인해 주세요.');
     const values = lists
         .flatMap((rs, i) =>
           rs.map((r) =>
@@ -48,8 +50,9 @@ export function createOperationsViews(model, views) {
             ),
           ),
         )
-        .filter((v) => v !== null),
-      max = Math.max(1, ...values) * 1.1,
+        .filter((v) => v !== null);
+    if (!values.length) return empty('표시할 지표 값이 없습니다.', '기록의 운항거리와 선박의 DWT를 확인하세요.');
+    const max = Math.max(1, ...values) * 1.1,
       W = 900,
       H = 220,
       left = 70,
@@ -107,7 +110,7 @@ export function createOperationsViews(model, views) {
             </React.Fragment>
           ))}
         {lists.map((list, ix) => {
-          const color = ['#167d83', '#8e9fb7', '#c89962'][ix % 3],
+          const color = seriesColor(ix),
             ship = vessels.find((s) => s.id === ids[ix]),
             valid = list.filter((r) => valueOf(r, metric, ship) !== null);
           return (
@@ -131,11 +134,7 @@ export function createOperationsViews(model, views) {
                           r={'3'}
                           fill={color}
                         >
-                          <title>
-                            {ship?.name} {r.date}
-                            {': '}
-                            {n(valueOf(r, metric, ship), 3)}
-                          </title>
+                          <title>{`${ship?.name || ids[ix]} · ${r.date}: ${n(valueOf(r, metric, ship), 3)} ${metricLabels[metric][1]}`}</title>
                         </circle>
                       }
                     </React.Fragment>
@@ -148,147 +147,91 @@ export function createOperationsViews(model, views) {
       </UiControl>
     );
   }
-  function operationTable(rows, editable = false) {
+  function metricValue(record, metric) {
+    const value = valueOf(record, metric, state.ships.find(ship => ship.id === record.ship));
+    return value == null ? '—' : n(value, metric === 'intensity' ? 3 : 1);
+  }
+  function operationTable(rows, editable = false, showShip = false, metric = null) {
+    const ordered = [...rows].sort((a, b) => b.date.localeCompare(a.date));
     return (
-      <div className={'tablewrap'}>
-        <table>
-          <thead>
-            <tr>
-              <th><UiText>{'선박 / 일자'}</UiText></th>
-              <th><UiText>{'연료 (t)'}</UiText></th>
-              <th>{'CO₂ (t)'}</th>
-              <th><UiText>{'거리 (nm)'}</UiText></th>
-              <th><UiText>{'속력 (kn)'}</UiText></th>
-              <th><UiText>{'확인'}</UiText></th>
-              {editable ? <th><UiText>{'관리'}</UiText></th> : ''}
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((r, __index) => (
-              <React.Fragment key={__index}>
-                {
-                  <tr>
-                    <td>
-                      {state.ships.find((s) => s.id === r.ship)?.name || r.ship}
-                      <br />
-                      <small>{r.date}</small>
-                    </td>
-                    <td>{n(r.fuel)}</td>
-                    <td>{n(r.fuel * r.factor)}</td>
-                    <td>{n(r.distance)}</td>
-                    <td>{n(r.speed)}</td>
-                    <td>
-                      {badge(
-                        r.sample ? '가상 예시' : r.note ? '점검 기록' : '등록 기록',
-                        r.sample ? 'warn' : '',
-                      )}
-                      <button className={'tabletitle'} data-action={'recordDetail'} data-id={r.id}>
-                        <UiText>{'상세'}</UiText>
-                      </button>
-                    </td>
-                    {editable ? (
-                      <td>
-                        <div className={'actions'}>
-                          {btn('수정', 'editRecord', 'sm', '', {
-                            'data-id': r.id,
-                          })}
-                          {btn('삭제', 'deleteRecord', 'danger-outline sm', '', {
-                            'data-id': r.id,
-                          })}
-                        </div>
-                      </td>
-                    ) : (
-                      ''
-                    )}
-                  </tr>
-                }
-              </React.Fragment>
-            ))}
-          </tbody>
-        </table>
-      </div>
+      <div className="tablewrap"><table>
+        <thead><tr>
+          {['날짜', ...(showShip ? ['선박'] : []), ...(metric ? [] : ['연료 (t)', 'CO₂ (t)', '거리 (nm)', '속력 (kn)', '확인']),
+            ...(editable ? ['관리'] : [])].map(label => <th key={label} scope="col"><UiText>{label}</UiText></th>)}
+          {metric && <th scope="col"><UiText>{metricLabels[metric][0]}</UiText> ({metricLabels[metric][1]})</th>}
+        </tr></thead>
+        <tbody>{ordered.map(r => <tr key={r.id}>
+          <td>{r.date}</td>
+          {showShip && <td>{state.ships.find(s => s.id === r.ship)?.name || r.ship}</td>}
+          {metric ? <td>{metricValue(r, metric)}</td> : <>
+          <td>{n(r.fuel)}</td><td>{n(r.fuel * r.factor)}</td><td>{n(r.distance)}</td><td>{n(r.speed)}</td>
+          <td>{badge(r.sample ? '가상 예시' : r.note ? '점검 기록' : '등록 기록', r.sample ? 'warn' : '')}
+            <button type="button" className="tabletitle" data-action="recordDetail" data-id={r.id}><UiText>상세</UiText></button>
+          </td>
+          </>}
+          {editable && <td><div className="actions">
+            {btn('수정', 'editRecord', 'sm', '', {'data-id': r.id})}
+            {btn('삭제', 'deleteRecord', 'danger-outline sm', '', {'data-id': r.id})}
+          </div></td>}
+        </tr>)}</tbody>
+      </table></div>
     );
   }
-  function contextControls(compact = false) {
+  function contextControls() {
     return (
-      <div className={'controls ' + (compact ? 'context-controls' : '')}>
-        <div className={'field'}>
-          <label htmlFor={'ship'}><UiText>{'대상 선박'}</UiText></label>
-          <select id={'ship'} data-field={'ship'} value={state.ship} onChange={noop}>
-            {options([
-              ['', '선박 선택'],
-              ...state.ships.map((s) => [s.id, <>{s.name}{s.sample && <UiText> · 예시</UiText>}</>]),
-            ])}
+      <div className="controls op-controls">
+        <div className="field">
+          <label htmlFor="ship"><UiText>대상 선박</UiText></label>
+          <select id="ship" data-field="ship" value={state.ship} onChange={noop}>
+            {options(state.ships.map(s => [s.id, <>{s.name}{s.sample && <UiText> · 예시</UiText>}</>]))}
           </select>
         </div>
-        <div className={'field'}>
-          <label htmlFor={'from'}><UiText>{'시작일'}</UiText></label>
-          <input id={'from'} type={'date'} data-field={'from'} value={state.from} onChange={noop} />
-        </div>
-        <div className={'field'}>
-          <label htmlFor={'to'}><UiText>{'종료일'}</UiText></label>
-          <input id={'to'} type={'date'} data-field={'to'} value={state.to} onChange={noop} />
-        </div>
+        {['from', 'to'].map((id, i) => <div className="field" key={id}>
+          <label htmlFor={id}><UiText>{i === 0 ? '시작일' : '종료일'}</UiText></label>
+          <input id={id} type="date" data-field={id} value={state[id]} onChange={noop} />
+        </div>)}
+        {btn('전체 기록', 'allOperationDates', 'sm', '', {
+          disabled: !state.operationRecords.some(r => r.ship === state.ship || (state.tab === 'analysis' && state.compare.includes(r.ship)))
+        })}
       </div>
     );
   }
   function overview() {
-    const m = metrics(),
-      s = currentShip(),
-      rows = records(),
-      last = rows.at(-1);
-    return (
-      <>
-        <div className={'grid4'}>
-          {stat('연료 소비량', n(m.fuel), 't', <>{m.count}<UiText>개 기록 합계</UiText></>)}
-          {stat('CO₂ 배출량', n(m.co2), 't', '기록별 배출계수 적용')}
-          {stat('운항거리', n(m.distance), 'nm', '선택 기간 합계', 'ship')}
-          {stat('점검 기록', m.anomalies, '건', '점검 사유가 입력된 기록', 'alert')}
+    const rows = records(), m = metrics(), s = currentShip();
+    const last = state.operationRecords.reduce((latest, r) =>
+      r.ship === s.id && (!latest || r.date > latest.date) ? r : latest, null);
+    return <>
+      {contextControls()}
+      <div className="op-ship-meta small muted">
+        {s.sample && badge('가상 예시', 'warn')}
+        {s.type && <span>{s.type}</span>}
+        {s.dwt > 0 && <span>DWT {n(s.dwt, 0)} t</span>}
+        {last && <span><UiText>최근 기록</UiText> {last.date}
+          {last.position && <> · {last.position}</>}
+          {last.speed != null && <> · {n(last.speed)} kn</>}
+        </span>}
+        {isAdmin() && btn('선박 정보', 'editShip', 'ghost sm', '', {'data-id': s.id})}
+      </div>
+      {rows.length > 0 && <>
+        <h3 className="op-section-label"><UiText>선택 기간 합계</UiText></h3>
+        <div className="grid4 op-stats">
+          {stat('운항거리', n(m.distance), 'nm', '', 'ship')}
+          {stat('연료 소비량', n(m.fuel), 't', '')}
+          {stat('CO₂ 배출량', n(m.co2), 't CO₂', '')}
+          {stat('점검 기록', m.anomalies, '건', '', 'alert')}
         </div>
-        <div className={'card ship-strip'}>
-          <div>
-            <h3>
-              {s.name} <UiText>{s.sample ? badge('가상 예시', 'warn') : ''}</UiText>
-            </h3>
-            <span className={'muted small'}>
-              {s.type || ''}
-              {' · DWT '}
-              {n(s.dwt, 0)}
-              {' t'}
-            </span>
-          </div>
-          <div className={'small muted'}>
-            <UiText>{'최근 기록 '}</UiText>
-            {last?.date || <UiText>없음</UiText>}
-            <br />
-            <UiText>{'위치 '}</UiText>
-            {last?.position || <UiText>미입력</UiText>}
-            <UiText>{' · 속력 '}</UiText>
-            {last ? n(last.speed) + ' kn' : '—'}
-          </div>
-          <UiText>{isAdmin()
-            ? btn('선박 정보', 'editShip', 'sm', '', {
-                'data-id': s.id,
-              })
-            : ''}</UiText>
+      </>}
+      <div className="sectiontitle mt op-record-heading">
+        <h3><UiText>운항 기록</UiText> {rows.length}<UiText>건</UiText></h3>
+        <div className="actions wrap">
+          {btn('CSV 내보내기', 'exportRecords', 'ghost sm', 'download', {disabled: !rows.length})}
+          {isAdmin() && btn('기록 등록', 'newRecord', 'primary sm', 'plus')}
         </div>
-        {analysisChart([state.ship])}
-        <div className={'sectiontitle mt'}>
-          <h3>
-            <UiText>{'운항 기록 '}</UiText>
-            {rows.length}
-            <UiText>{'건'}</UiText>
-          </h3>
-          {btn('CSV 내보내기', 'exportRecords', 'ghost sm', 'download')}
-        </div>
-        <div className={'card'}>
-          <UiText>{rows.length
-            ? operationTable(rows, isAdmin())
-            : empty('등록된 기록이 없어요', '선택한 선박·기간의 기록을 등록해 주세요.')}</UiText>
-        </div>
-        {timeTool()}
-      </>
-    );
+      </div>
+      <div className="card">{rows.length ? operationTable(rows, isAdmin()) :
+        empty('이 기간의 기록이 없어요', last ? '전체 기록을 눌러 다른 날짜의 기록을 확인하세요.' :
+          '선택한 선박에 등록된 운항 기록이 없습니다.')}</div>
+    </>;
   }
   function analysisChart(ids) {
     return (
@@ -312,55 +255,33 @@ export function createOperationsViews(model, views) {
         <p className={'small muted'}>
           <UiText>{'단위: '}</UiText>
           {metricLabels[state.metric][1]}
-          <UiText>{' · CII 등급을 의미하지 않습니다.'}</UiText>
+          {state.metric === 'intensity' && <UiText>{' · CII 등급을 의미하지 않습니다.'}</UiText>}
         </p>
       </div>
     );
   }
   function analysis() {
-    const ids = state.compare.length ? state.compare : [state.ship];
-    return (
-      <>
-        <div className={'compare-controls mb'}>
-          {state.ships.map((s, __index) => (
-            <React.Fragment key={__index}>
-              {
-                <label className={'checkline'}>
-                  <input
-                    type={'checkbox'}
-                    data-compare={s.id}
-                    {...(ids.includes(s.id)
-                      ? {
-                          checked: true,
-                        }
-                      : {})}
-                    onChange={noop}
-                  />
-                  {s.name}
-                </label>
-              }
-            </React.Fragment>
-          ))}
-        </div>
-        {analysisChart(ids)}
-        <div className={'legend mt'}>
-          {ids.map((id, i) => (
-            <React.Fragment key={i}>
-              {
-                <span
-                  style={{
-                    '--legend-color': ['#167d83', '#8e9fb7', '#c89962'][i % 3],
-                  }}
-                >
-                  {state.ships.find((s) => s.id === id)?.name}
-                </span>
-              }
-            </React.Fragment>
-          ))}
-        </div>
-        <div className={'card mt'}>{operationTable(ids.flatMap((id) => records(id)))}</div>
-      </>
-    );
+    const ids = [state.ship, ...state.compare.filter(id => id !== state.ship)];
+    const rows = ids.flatMap(id => records(id));
+    return <>
+      {contextControls()}
+      {state.ships.length > 1 && <details className="op-compare mb">
+        <summary><UiText>비교 선박 추가</UiText>{ids.length > 1 && ` (+${ids.length - 1})`}</summary>
+        <div className="compare-controls">{state.ships.filter(s => s.id !== state.ship).map(s =>
+          <label className="checkline" key={s.id}><input type="checkbox" data-compare={s.id}
+            checked={ids.includes(s.id)} onChange={noop} />{s.name}</label>)}</div>
+      </details>}
+      {analysisChart(ids)}
+      <div className="legend mt">{ids.map((id, i) => <span key={id} style={{'--legend-color': seriesColor(i)}}>
+        {state.ships.find(s => s.id === id)?.name}
+      </span>)}</div>
+      {rows.length > 0 && <details className="card pad mt op-values">
+        <summary><UiText>날짜별 수치 보기</UiText></summary>
+        {operationTable(rows, false, ids.length > 1, state.metric)}
+      </details>}
+      <PortReferencePanel />
+      <SkillsPanel key={state.ship} group="operations" />
+    </>;
   }
   function calculation() {
     const c = state.calc,
@@ -372,7 +293,14 @@ export function createOperationsViews(model, views) {
             <h3><UiText>{'계산 입력값'}</UiText></h3>
             {badge('서버 계산', 'teal')}
           </div>
-          {btn('선택 기록에서 가져오기', 'useSampleInputs', 'sm mb', 'database')}
+          {state.ships.length > 0 && <details className="op-import mb">
+            <summary><UiText>운항 기록에서 값 가져오기</UiText></summary>
+            {contextControls()}
+            {btn('선택 기록에서 가져오기', 'useSampleInputs', 'sm', 'database', {disabled: !records().length})}
+            {!records().length && <p className="small muted"><UiText>이 기간의 기록이 없어요</UiText></p>}
+          </details>}
+          {state.calcSource && <p className="small muted mb" role="status"><UiText>입력값 출처</UiText>
+            {' · '}{state.calcSource.ship} · {state.calcSource.from} ~ {state.calcSource.to}</p>}
           <div className={'grid2 mb'}>
             {[
               ['fuel', '연료 소비량 (t)', 0, 1e7],
@@ -429,6 +357,7 @@ export function createOperationsViews(model, views) {
                 <div className={'stat-value'}>
                   {n(c.intensity, 3)} <small>{'gCO₂/(DWT·nm)'}</small>
                 </div>
+                <p className="small"><UiText>선택 기간의 참고값입니다. 공식 CII 등급(A~E)은 제공하지 않습니다.</UiText></p>
                 <p className={'formula'}>
                   {c.formula}
                   <br />
@@ -439,17 +368,6 @@ export function createOperationsViews(model, views) {
             ) : (
               <p className={'mt'}><UiText>{'입력값을 확인하고 계산을 실행하세요.'}</UiText></p>
             )}
-          </div>
-          <div className={'card pad mt'}>
-            <h3>
-              {'CII '}
-              {badge('산출 불가', 'warn')}
-            </h3>
-            <p className={'small muted mt'}>
-              <UiText>{
-                '공식 CII 산식·선종별 용량 기준·보정 및 제외 조건·적용 연도 검증이 필요합니다. 위 단순 집약도를 CII 등급으로 사용하지 마세요.'
-              }</UiText>
-            </p>
           </div>
           <UiText>{c && canWrite() ? btn('계산 결과를 보고서에 담기', 'calcReport', 'mt', 'edit') : ''}</UiText>
         </div>
@@ -516,73 +434,24 @@ export function createOperationsViews(model, views) {
     );
   }
   function operationsPage() {
-    return (
-      <>
-        {
-          <>
-            {
-              <>
-                {head(
-                  '운항 정보',
-                  '기록을 관리하고, 변화를 비교하고, 지표를 계산하세요.',
-                  isAdmin() ? (
-                    <>
-                      {
-                        <>
-                          {btn('선박 등록', 'newShip', '', 'ship')}
-                          {btn('CSV 불러오기', 'importOperations', '', 'database')}
-                        </>
-                      }
-                      {btn('기록 등록', 'newRecord', 'primary', 'plus')}
-                    </>
-                  ) : (
-                    ''
-                  ),
-                )}
-                {contextControls()}
-              </>
-            }
-            {
-              <div className={'tabs'}>
-                {[
-                  ['overview', '현황'],
-                  ['analysis', '분석'],
-                  ['calculation', '지표 계산'],
-                ].map(([id, l], __index) => (
-                  <React.Fragment key={__index}>
-                    {
-                      <button className={'tab ' + (state.tab === id ? 'active' : '')} data-tab={id}>
-                        <UiText>{l}</UiText>
-                      </button>
-                    }
-                  </React.Fragment>
-                ))}
-              </div>
-            }
-          </>
-        }
-        {state.tab !== 'calculation' && !state.ships.length
-          ? empty(
-              '첫 선박을 등록해 주세요',
-              '새로 등록한 기록은 PostgreSQL에 저장됩니다.',
-              isAdmin() ? (
-                <>
-                  {btn('선박 등록', 'newShip', 'primary')}
-                  <UiText>{isAdmin() ? btn('가상 예시로 둘러보기', 'seedExample', 'mt') : ''}</UiText>
-                </>
-              ) : (
-                '관리자에게 선박 등록을 요청해 주세요.'
-              ),
-            )
-          : {
-              overview,
-              analysis,
-              calculation,
-            }[state.tab]()}
-        <PortReferencePanel />
-        <SkillsPanel group="operations" />
-      </>
-    );
+    const overviewTab = state.tab === 'overview';
+    return <section className="op-page">
+      {head('운항 정보', '기록을 관리하고, 변화를 비교하고, 지표를 계산하세요.',
+        (overviewTab || (!state.ships.length && state.tab === 'analysis')) && isAdmin() && <>
+          {btn('선박 등록', 'newShip', 'sm', 'ship')}
+          {btn('CSV 불러오기', 'importOperations', 'sm', 'database')}
+        </>)}
+      <div className="tabs">
+        {[['overview', '운항 기록'], ['analysis', '분석'], ['calculation', '지표 계산']].map(([id, label]) =>
+          <button key={id} type="button" className={'tab ' + (state.tab === id ? 'active' : '')}
+            data-tab={id} aria-pressed={state.tab === id}><UiText>{label}</UiText></button>)}
+      </div>
+      {state.tab === 'calculation' ? <>{calculation()}{timeTool()}</> :
+        !state.ships.length ? empty('등록된 선박이 없습니다.',
+          isAdmin() ? '선박을 등록하거나 예시 기록을 확인하세요.' : '관리자에게 선박 등록을 요청해 주세요.',
+          isAdmin() && btn('가상 예시로 둘러보기', 'seedExample', 'sm')) :
+        overviewTab ? overview() : analysis()}
+    </section>;
   }
   return {
     metricLabels,

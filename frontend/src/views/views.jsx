@@ -3,6 +3,7 @@ import ReportRequestSummary from '../components/report-request-summary';
 import RecordSelection from '../components/record-selection';
 import {UiControl} from '../components/ui-language';
 import React from 'react';
+import {documentRoles, documentScopes} from '../components/document-access';
 import {UiText} from '../components/ui-language';
 import { SkillResult } from '../components/skill-result';
 import { AnswerPresentation } from '../components/answer-presentation';
@@ -117,7 +118,7 @@ export function createMainViews(model, views) {
                 ? '답변 근거를 확인해 주세요'
                 : '답변과 확인 근거'}</UiText>
           </h2>
-          {badge(a.helpLines ? (en?'Workspace help':'사용 안내') : a.catalog ? (en?'Workspace list':'목록 조회') : a.task==='operation_total' ? (en?'Operation total':'운항 합계') : a.reportDraft ? '보고서 초안' : a.recordSelection ? (en?'Operation records':'운항 기록 조회') : a.task === 'clarification' ? '질문 확인' : a.task === 'unsupported' ? '지원 범위 밖' : a.task === 'position' ? (a.position?.projected ? '예상 기록 위치' : '기록 기준 위치') : a.vesselList ? '선박 목록' : a.task === 'tool' ? '계산 도구' : a.dataStatus ? '자료 등록 현황' : a.routing?.route==='clarify' ? '질문 확인' : a.navigation?.kind==='catalog-status' ? 'AIS 자료 현황' : a.navigation ? '항구 참조 비교' : a.workflow ? '업무 조회·계산' : a.skill ? '업무 스킬' : a.generation === 'llm' ? 'AI 초안' : '문서 검색', 'teal')}
+          {badge(a.helpLines ? (en?'Workspace help':'사용 안내') : a.catalog ? (en?'Workspace list':'목록 조회') : a.task==='operation_total' ? (en?'Operation total':'운항 합계') : a.task==='report_review' ? (en?'Draft check':'초안 확인') : a.reportDraft ? (en?'Report draft':'보고서 초안') : a.recordSelection ? (en?'Operation records':'운항 기록 조회') : a.task === 'clarification' ? '질문 확인' : a.task === 'unsupported' ? '지원 범위 밖' : a.task === 'position' ? (a.position?.projected ? '예상 기록 위치' : '기록 기준 위치') : a.vesselList ? '선박 목록' : a.task === 'tool' ? '계산 도구' : a.dataStatus ? '자료 등록 현황' : a.routing?.route==='clarify' ? '질문 확인' : a.navigation?.kind==='catalog-status' ? 'AIS 자료 현황' : a.navigation ? '항구 참조 비교' : a.workflow ? '업무 조회·계산' : a.skill ? '업무 스킬' : a.generation === 'llm' ? 'AI 초안' : '문서 검색', 'teal')}
         </div>
         {!a.reportDraft && !(missingDocument && a.task==='documents') && noticeIsAnswer && a.notice ? <p className={'small muted'}>{a.notice}</p> : ''}
         {/* Only model warnings mean the AI answer failed; e.g. OPERATIONS_CONTEXT_REQUIRED has its own notice. */}
@@ -380,8 +381,10 @@ export function createMainViews(model, views) {
     );
   }
   function docsPage() {
+    const previewRole = isAdmin() ? state.docPreviewRole || 'admin' : '';
     const q = state.docQuery.trim().toLowerCase(),
       docs = state.docs
+        .filter(d => !previewRole || previewRole === 'admin' || d.accessRoles?.includes(previewRole))
         .filter(
           (d) =>
             (state.docStatus === 'all' ||
@@ -453,7 +456,12 @@ export function createMainViews(model, views) {
                 {docs.length}
                 <UiText>{'개'}</UiText>
               </h3>
-              <span className={'small muted'}><UiText>{'열람 가능한 문서만 표시'}</UiText></span>
+              {isAdmin() ? (
+                <UiControl as="select" className="document-role-select" aria-label="역할별 문서 미리보기"
+                  data-field="docPreviewRole" value={previewRole} onChange={noop}>
+                  {options(documentRoles)}
+                </UiControl>
+              ) : <span className="small muted"><UiText>열람 가능한 문서만 표시</UiText></span>}
             </div>
             <div className={'card'}>
               {docs.length
@@ -468,6 +476,8 @@ export function createMainViews(model, views) {
                             </button>
                             <div className={'inline wrap'}>
                               {badge(docKind(d))}
+                              {isAdmin() && badge(documentScopes.find(([value]) => value === (d.meta.scope || 'all'))?.[1])}
+                              {previewRole && d.active && d.sections.length > 0 && badge('채팅 검색 대상', 'teal')}
                               {badge(
                                 d.active
                                   ? '사용 중'

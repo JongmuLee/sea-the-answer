@@ -33,12 +33,12 @@ def match_mepc(row, selector, q):
 
 def catalog_intent(question):
     q = question.strip()
-    if re.search(r'보고서|리포트|양식|초안|reports?|templates?', q, re.I):
+    if re.search(r'보고서|리포트|양식|초안|서식|reports?|templates?', q, re.I):
         if re.search(r'(?:내가(?:\s*전에)?|내|전에|지난번에?)\s*(?:작성한|만든|저장한|보고서|초안)|my\s+(?:saved\s+)?(?:reports|drafts)', q, re.I) and not re.search(r'만들어|작성해|수정해|삭제해', q):
             return 'saved_reports', '', 'contains'
         if not re.search(r'차이|작성법|어떻게|필수\s*항목|how (?:to|do)', q, re.I) and re.search(
-            r'(?:만들|작성할|생성할|뽑을|쓸)\s*수\s*있|(?:보고서|양식).{0,14}(?:종류|지원|가능)|(?:가능한|지원하는)\s*(?:보고서|양식)|'
-            r'(?:어떤|무슨)\s*(?:보고서|양식).{0,20}(?:있|지원|가능)|available.{0,20}(?:report|template)|what reports|can (?:i|we|you) (?:create|generate|draft)', q, re.I):
+            r'어떤\s*서식.{0,12}(?:있|지원|구경)|(?:만들|작성할|생성할|뽑을|쓸)\s*수\s*있|(?:보고서|양식).{0,14}(?:종류|지원|가능)|(?:가능한|지원하는)\s*(?:보고서|양식)|'
+            r'(?:어떤|무슨)\s*(?:보고서|양식).{0,20}(?:있|지원|가능)|which\s+(?:report\s+)?templates?\s+are\s+available|available.{0,20}(?:report|template)|what reports|can (?:i|we|you) (?:create|generate|draft)', q, re.I):
             return 'report_forms', '', 'contains'
     mepc = mepc_filter(q)
     wants_titles = re.search(r'목록|제목|리스트|어떤|무슨|뭐|해당|것만|자료만|문서만|나열|열거|몇\s*개|찾아|list|which|titles?|저장|등록|부속문서', q, re.I)

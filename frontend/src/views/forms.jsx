@@ -1,6 +1,7 @@
 import React from 'react';
 import {UiText} from '../components/ui-language';
 import * as helpers from '../components/common';
+import {DocumentAccess} from '../components/document-access';
 export function createForms(model, views) {
   const noop = () => {};
   const { state, isAdmin } = model;
@@ -60,7 +61,7 @@ export function createForms(model, views) {
       </form>
     );
   }
-  function documentForm(d) {
+  function documentForm(d, loadImpact) {
     const m = d?.meta || {};
     return form(
       'documentForm',
@@ -154,16 +155,7 @@ export function createForms(model, views) {
           {field('issuer', '발행기관', m.issuer, 'text', { maxLength: '200' })}
           {field('issuedAt', '발행일', m.issuedAt, 'date')}
           {field('revisedAt', '개정일', m.revisedAt, 'date')}
-          {select(
-            'scope',
-            '열람 범위',
-            [
-              ['all', '로그인 사용자'],
-              ['operator', '선원·관리자'],
-              ...(isAdmin() ? [['admin', '관리자만']] : []),
-            ],
-            m.scope || 'all',
-          )}
+          <DocumentAccess document={d} loadImpact={loadImpact} />
           {select(
             'status',
             '적용 상태',

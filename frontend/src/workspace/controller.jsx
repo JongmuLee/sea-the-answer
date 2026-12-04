@@ -146,6 +146,7 @@ export function createWorkspace() {
       }[chunks[0]] || 'chat';
     state.menu = false;
     closeModal();
+    if (state.page === 'operations' && !state.ship) state.ship = state.ships[0]?.id || '';
     if (state.page === 'document') state.doc = decodeURIComponent(chunks[1]);
     render();
     if (state.ready && state.page === 'admin' && isAdmin()) await refreshAdmin();
@@ -204,6 +205,7 @@ export function createWorkspace() {
     state.busy = false;
     state.history = [];
     state.docs = [];
+    state.docPreviewRole = '';
     state.operationRecords = [];
     state.ships = [];
     state.reports = [];
@@ -220,6 +222,9 @@ export function createWorkspace() {
     state.ready = false;
     state.ship = '';
     state.compare = [];
+    state.calcSource = null;
+    state.calcInputs = {fuel: '', factor: 3.114, dwt: '', distance: ''};
+    state.calcError = '';
     state.conflict = null;
     state.calc = null;
     state.timeResult = null;
@@ -236,7 +241,7 @@ export function createWorkspace() {
       state.ship = state.ships[0]?.id || '';
     }
     state.compare = state.compare.filter((id) => state.ships.some((s) => s.id === id));
-    if (!state.compare.length) state.compare = state.ships.slice(0, 2).map((s) => s.id);
+
     render();
   }
   async function connect() {
@@ -643,7 +648,7 @@ export function createWorkspace() {
   function answerToReport(id) {
     const a = state.turns.find(t => t.id === id)?.answer || state.answer;
     if (!a) return;
-    let text = `## ${a.question}\n\n${a.statements
+    let text = `${a.statements
       .map((s) => {
         const e = a.evidence.find((e) => e.id === s.chunkId);
         return (
@@ -654,6 +659,13 @@ export function createWorkspace() {
         );
       })
       .join('\n\n')}`;
+    const calculations=(a.toolRuns || []).map(run=>{
+      if (run.reportText) return run.reportText;
+      const values=run.name==='calculate_emissions' ? [[run.emission,'tCO₂'],[run.intensity,'gCO₂/(DWT·nm)']] :
+        run.name==='voyage_time' ? [[run.elapsedHours,'h (elapsed)'],[run.clockHours,'h (ship clock)']] : [];
+      return values.some(([v])=>v!=null) ? [...values.filter(([v])=>v!=null).map(([v,u])=>v+' '+u),run.name,run.id,run.version].filter(Boolean).join(' · ') : '';
+    });
+    text=[text,...calculations].filter(Boolean).join('\n\n');
     if (a.operations) {
       const s = a.operations;
       text += `\n\n## 운항 조회\n선박: ${s.ship.name}\n기간: ${s.from} ~ ${s.to}\n기록: ${s.count}개${s.sample ? ' (가상 데이터 포함)' : ''}\n연료 ${s.fuel} t / CO₂ ${s.emission} t / 거리 ${s.distance} nm\nCII: 산출 불가\n기준 비교: ${a.compliance.label}\n${a.compliance.reason}`;
@@ -664,7 +676,8 @@ export function createWorkspace() {
       ...a.evidence.map((e) => e.document_id),
       ...(a.compliance?.rule ? [a.compliance.rule.documentId] : []),
     ];
-    appendReport(text, sources, a.operations ? '종합 검토' : '규정 검토');
+    if (!text.trim()) return;
+    appendReport(text.trim(), sources, a.operations ? '종합 검토' : '규정 검토');
   }
   async function mayReplaceDraft() {
     return (
@@ -693,9 +706,10 @@ export function createWorkspace() {
       if (forms[kind]) {
         draft.body=makeBody(kind,rows,ship,seed,seed.language || 'ko');
         draft.type=forms[kind].type;
-        draft.title=[draft.body.values.ship,label(forms[kind].name,draft.body.language)].filter(Boolean).join(' · ');
+        draft.title=seed.title || [draft.body.values.ship,label(forms[kind].name,draft.body.language)].filter(Boolean).join(' · ');
         draft.text=formText(draft.body);
       } else {
+        if (seed.title) draft.title=seed.title;
         draft.text=[seed.note,seed.contextNote,...rows.map(r=>[r.date,r.id,r.fuel+' t',r.distance+' nm',r.sample?'(sample)':''].join(' · '))].filter(Boolean).join('\n');
         draft.body={started:true,recordIds:rows.map(r=>r.id)};
       }
@@ -895,7 +909,7 @@ export function createWorkspace() {
     uploadedPdf = null;
     uploadBusy = false;
     uploadError = '';
-    openModal(editing ? '문서 개정·정보 수정' : '문서 등록', documentForm(editing));
+    openModal(editing ? '문서 개정·정보 수정' : '문서 등록', documentForm(editing, api.documentAccessImpact));
   }
   function bulkDocuments() {
     requireAdmin();
@@ -1496,10 +1510,25 @@ export function createWorkspace() {
         toast('가상 예시를 등록했어요.');
       }
     },
+    allOperationDates: () => {
+      const ships = new Set([state.ship, ...(state.tab === 'analysis' ? state.compare : [])]);
+      const dates = state.operationRecords.filter(r => ships.has(r.ship)).map(r => r.date).sort();
+      if (!dates.length) return;
+      state.from = dates[0];
+      state.to = dates[dates.length - 1];
+      state.criterion = null;
+      state.askSequence++;
+      state.busy = false;
+      state.slow = false;
+      render();
+    },
     useSampleInputs: () => {
       const rows = records(),
         m = metrics();
       if (!rows.length) throw Error('선택 기간에 기록이 없습니다.');
+      state.calcSource = {ship: currentShip().name, from: state.from, to: state.to};
+      state.calcBusy = false;
+      state.calcError = '';
       state.calcInputs = {
         fuel: m.fuel,
         factor: m.fuel ? m.co2 / m.fuel : rows[0].factor,
@@ -1747,7 +1776,9 @@ export function createWorkspace() {
     if (t.dataset.calc) {
       state.calcInputs[t.dataset.calc] = t.value;
       state.calcSequence++;
-      const repaint = state.calc || state.calcBusy;
+      const repaint = state.calc || state.calcBusy || state.calcSource || state.calcError;
+      state.calcSource = null;
+      state.calcError = '';
       state.calc = null;
       state.calcBusy = false;
       if (repaint) render();
@@ -1902,6 +1933,7 @@ export function createWorkspace() {
       const k = t.dataset.field,
         old = state[k];
       state[k] = t.value;
+      if (k === 'ship' && old !== t.value) state.compare = [];
       if (['from', 'to'].includes(k) && (!state.from || !state.to || state.from > state.to)) {
         state[k] = old;
         toast('시작일과 종료일을 확인해 주세요.');
@@ -1916,7 +1948,7 @@ export function createWorkspace() {
     }
     if (t.dataset.compare) {
       if (t.checked) state.compare = [...new Set([...state.compare, t.dataset.compare])];
-      else if (state.compare.length > 1)
+      else
         state.compare = state.compare.filter((id) => id !== t.dataset.compare);
       render();
     }
@@ -1979,7 +2011,7 @@ export function createWorkspace() {
         handleInput(e);
         // data-field controls (selects, dates) are stored by the change handler. Re-rendering
         // here would make React restore the old controlled value before "change" reads it.
-        if (!e.target.dataset?.field) render();
+        if (!e.target.dataset?.field && !e.target.dataset?.compare) render();
       },
       onChange: (e) => {
         handleChange(e);

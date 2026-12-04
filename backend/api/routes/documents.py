@@ -9,13 +9,18 @@ from fastapi import Response
 from ..errors import ApiError, require
 from ..web import security
 from ..question_router import answer as route_answer
+from ..question_requests import report_source_ids
 
 
 def documents(ctx):
     return {"documents": ctx.db.documents(ctx.user)}
 
 
-def document_pdf(ctx):
+def document_detail(ctx):
+    if ctx.path.endswith("/access-impact"):
+        ctx.db.permit(ctx.user)
+        doc_id = ctx.path[len("documents/"):-len("/access-impact")]
+        return {"answerCounts": ctx.db.document_access_impact(doc_id)}
     # GET documents/{id}/pdf
     if not ctx.path.endswith("/pdf"):
         raise ApiError(404, "NOT_FOUND", "API 경로를 찾을 수 없습니다.")
@@ -42,6 +47,8 @@ def ask(ctx):
     require(all(db.can_read_document(user, item["document_id"])
                 for item in [*answer["evidence"], *answer.get("relatedEvidence", [])]),
             "문서 권한이 변경되었습니다. 다시 질문해 주세요.", "FORBIDDEN", 403)
+    require(all(db.can_read_document(user, doc_id) for doc_id in report_source_ids(answer)),
+            '문서 권한이 변경되었습니다. 다시 질문해 주세요.', 'FORBIDDEN', 403)
     if conversation_id is not None:
         db.attach_conversation(answer, conversation_id)
     return answer
@@ -64,5 +71,5 @@ def delete_conversation(ctx):
 
 
 GET = {"documents": documents, "history": history, "conversations": conversations}
-GET_PREFIX = [("documents/", document_pdf), ("conversations/", conversation)]
+GET_PREFIX = [("documents/", document_detail), ("conversations/", conversation)]
 POST = {"ask": ask, "search": search, "conversations/delete": delete_conversation}

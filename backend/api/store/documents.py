@@ -17,6 +17,13 @@ from ..rag_jobs import enqueue
 from ..validation import iso_date, sha256, stamp, text
 
 
+DOCUMENT_ROLES = ("admin", "operator", "viewer")
+
+
+def role_can_read_scope(role, scope):
+    return role == "admin" or scope == "all" or (scope == "operator" and role == "operator")
+
+
 class DocumentStore:
     def document_meta(self, doc_id: str) -> dict:
         row = self.one("SELECT body FROM document_meta WHERE id=%s", (doc_id,))
@@ -27,10 +34,7 @@ class DocumentStore:
         if not row:
             return False
         meta = self.document_meta(doc_id)
-        return meta.get("status") != "deleted" and (
-            user["role"] == "admin" or meta.get("scope", "all") == "all"
-            or meta.get("scope") == "operator" and user["role"] == "operator"
-        )
+        return meta.get("status") != "deleted" and role_can_read_scope(user["role"], meta.get("scope", "all"))
 
     def documents(self, user: dict) -> list[dict]:
         rows = self.all("SELECT * FROM documents ORDER BY active DESC,title,imported_at DESC")
@@ -42,11 +46,32 @@ class DocumentStore:
             sections = self.all("""SELECT c.id,c.heading,c.text,c.position,p.page FROM chunks c
                 LEFT JOIN chunk_pages p ON p.id=c.id WHERE c.document_id=%s ORDER BY c.position""", (row["id"],))
             result.append({**{key: stamp(value) for key, value in row.items()}, "meta": meta,
+                           **({"accessRoles": [role for role in DOCUMENT_ROLES
+                                               if role_can_read_scope(role, meta.get("scope", "all"))]}
+                              if user["role"] == "admin" else {}),
                            "currentRevision": row["active"],
                            "active": row["active"] and meta.get("status", "active") == "active",
                            "hasPdf": bool(self.one("SELECT 1 FROM document_files WHERE id=%s", (row["id"],))),
                            "sections": sections})
         return result
+
+    def document_access_impact(self, doc_id):
+        document = self.one("SELECT logical_id FROM documents WHERE id=%s", (doc_id,))
+        require(document, "문서를 찾을 수 없습니다.", "NOT_FOUND", 404)
+        rows = self.all("""SELECT u.role, count(*) AS count FROM queries q
+            JOIN query_owner o ON o.id=q.id
+            JOIN users u ON u.id=o.owner AND u.active
+            WHERE EXISTS (
+                SELECT 1 FROM documents d WHERE d.logical_id=%s AND (
+                    (q.response->'evidence') @> jsonb_build_array(jsonb_build_object('document_id', d.id))
+                    OR (q.response->'relatedEvidence') @> jsonb_build_array(jsonb_build_object('document_id', d.id))
+                    OR (q.response->'reportDraft'->'sources') @> jsonb_build_array(d.id)
+                    OR (q.response->'reportContext'->'sources') @> jsonb_build_array(d.id)
+                    OR (q.response->'catalog'->>'kind' = 'documents'
+                        AND (q.response->'catalog'->'items') @> jsonb_build_array(jsonb_build_object('id', d.id)))
+                )
+            ) GROUP BY u.role""", (document["logical_id"],))
+        return {row["role"]: row["count"] for row in rows}
 
     def document_titles(self, user):
         rows = self.all("SELECT id,title,reference FROM documents WHERE active ORDER BY title,id")
@@ -243,7 +268,7 @@ class DocumentStore:
             if meta.get("status") != "active":
                 continue
             scope = meta.get("scope", "all")
-            if user["role"] != "admin" and scope != "all" and not (scope == "operator" and user["role"] == "operator"):
+            if not role_can_read_scope(user["role"], scope):
                 continue
             if kind == "imo" and row["kind"] != "official-summary" or kind == "manual" and row["kind"] == "official-summary":
                 continue

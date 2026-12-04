@@ -171,6 +171,27 @@ test('workspace: documents, operations, reports, admin review, backup', async ({
     expect(await records()).toHaveLength(21);
   });
 
+  await test.step('Operation records and trends share the vessel and dates', async () => {
+    const table = page.locator('.op-page .tablewrap');
+    await expect(table.locator('tbody tr').first().locator('td').first()).toHaveText('2026-09-28');
+    await expect(page.locator('.op-page svg.chart')).toHaveCount(0);
+    const ship = await page.locator('#ship').inputValue();
+    await page.locator('#from').fill('2026-09-24');
+    await page.locator('[data-tab=analysis]').click();
+    await expect(page.locator('#ship')).toHaveValue(ship);
+    await expect(page.locator('#from')).toHaveValue('2026-09-24');
+    await expect(page.locator('.op-page polyline')).toHaveCount(1);
+    await page.locator('.op-compare > summary').click();
+    const compare = page.locator('[data-compare]').first();
+    await compare.check();
+    await expect(page.locator('.op-page polyline')).toHaveCount(2);
+    await compare.uncheck();
+    await expect(page.locator('.op-page polyline')).toHaveCount(1);
+    await page.locator('[data-tab=overview]').click();
+    await action('allOperationDates').click();
+    await expect(table.locator('tbody tr')).toHaveCount(7);
+  });
+
   await test.step('Natural-language table and chart requests use real document and operation data', async () => {
     await go('chat');
     await page.locator('#question').fill('연료 황 함유량 한도를 표로 보여줘');
@@ -392,6 +413,7 @@ test('workspace: documents, operations, reports, admin review, backup', async ({
 
   await test.step('Server calculation and rendered result', async () => {
     await page.locator('[data-tab=calculation]').click();
+    await page.locator('.op-import > summary').click();
     await action('useSampleInputs').click();
     await submit('#calcForm');
     await page.locator('.formula').waitFor();
@@ -591,6 +613,7 @@ test('workspace: documents, operations, reports, admin review, backup', async ({
     const ship = ops.ships[0];
     const days = ops.records.filter(r => r.ship === ship.id).map(r => r.date).sort();
     await go('operations');
+    await page.locator('[data-tab=analysis]').click();
     const panel = page.locator('[data-workflow=operations]');
     await panel.locator('summary').first().click();
     await panel.getByLabel('실행할 기능').selectOption('operation-summary');
@@ -633,6 +656,7 @@ test('workspace: documents, operations, reports, admin review, backup', async ({
   await test.step('Skills: MRV requires an explicit real vessel mapping', async () => {
     const ship = (await api('/api/operations')).data.ships[0];
     await go('operations');
+    await page.locator('[data-tab=analysis]').click();
     const panel = page.locator('[data-workflow=operations]');
     await panel.locator('summary').first().click();
     await panel.getByLabel('실행할 기능').selectOption('mrv-analysis');
