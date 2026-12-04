@@ -16,13 +16,13 @@ from uuid import uuid4
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from api.docling_chunks import damaged, page_chunks, reviewed_chunks
 from api.rag_preprocessing import preprocess_sections
-from docling_math import RegionReader, native_chunks
+from docling_math import RegionReader, native_chunks, native_ruled_page
 from docling_native import NativeFonts
 from docling_checkpoint import digest, read_page, write_json
 
 
 def pipeline_version():
-    return "docling-structure-v6/" + version("docling") + "/" + version("docling-core")
+    return "docling-structure-v9.1/" + version("docling") + "/" + version("docling-core")
 
 
 def page_group(pending, number, size):
@@ -63,28 +63,31 @@ def missing_source_words(source, blocks):
 
 
 def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_size=None, reader=None,
-            checkpoint=None, progress=None, page_batch_size=1):
+            checkpoint=None, progress=None, page_batch_size=1, notify=None):
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
     import pypdfium2 as pdfium
     import torch
     from docling.datamodel.base_models import DocumentStream
     from docling.datamodel.settings import settings
-    from docling_native import simple_text_page
+    from docling_native import prose_rejection
 
     if not 1 <= page_batch_size <= 8:
         raise ValueError("INVALID_PAGE_BATCH_SIZE")
-    if progress is None:
+    if progress is None and notify is None:
         progress = checkpoint.with_suffix(".progress.jsonl") if checkpoint else None
     if progress:
         progress.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     run_id = uuid4().hex if progress else None
 
     def emit(event, **fields):
+        if progress or notify:
+            record = {"event": event, "run": run_id, "elapsed": round(perf_counter()-start, 3), **fields}
+        if notify:
+            notify(record)
         if progress:
             with progress.open("a", encoding="utf-8") as log:
-                log.write(json.dumps({"event": event, "run": run_id, "elapsed": round(perf_counter()-start, 3),
-                                      **fields}, ensure_ascii=True) + "\n")
+                log.write(json.dumps(record, ensure_ascii=True) + "\n")
 
     start = perf_counter()
     source_hash = sha256(pdf).hexdigest()
@@ -117,14 +120,19 @@ def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_
         ocr = set(forced)
         native_text = {}
         simple = set()
+        prose_reasons = {}
         for number in selected:
             with closing(source[number-1]) as page, closing(page.get_textpage()) as layer:
                 value = layer.get_text_bounded()
                 native_text[number] = value
                 if not value.strip():
                     ocr.add(number)
-                elif number not in ocr and simple_text_page(page, layer, value):
-                    simple.add(number)
+                elif number not in ocr:
+                    reason = prose_rejection(page, layer, value)
+                    if reason is None:
+                        simple.add(number)
+                    else:
+                        prose_reasons[number] = reason
 
     scan_seconds = perf_counter() - scan_start
     batch_size = batch_size if batch_size is not None else (1 if device == "cpu" else 4)
@@ -164,17 +172,21 @@ def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_
         pending = {n for n in pending if not checkpoint_path(n).exists()}
     resumed = 0
     emit("run_started", selected_pages=len(selected), simple_pages=len(simple), full_ocr_pages=len(ocr & set(selected)),
-         peak_rss_mib=peak_rss_mib())
+         peak_rss_mib=peak_rss_mib(), text_layer_seconds=round(scan_seconds, 3))
     batch_pages = []
     with pdfium.PdfDocument(pdf) as source:
         for number in selected:
             start_page = perf_counter()
-            emit("page_started", page=number)
+            emit("page_started", page=number, prose_rejection=prose_reasons.get(number))
             if number in edits:
-                chunks.extend(reviewed_chunks(number, edits[number]))
+                blocks = reviewed_chunks(number, edits[number])
+                chunks.extend(blocks)
                 reviews[number] = ["HUMAN_TRANSCRIPTION"]
                 emit("page_finished", page=number, status="success", path="human",
                      seconds=round(perf_counter()-start_page, 3))
+                if notify:
+                    notify({"event": "page_result", "page": number, "chunks": blocks,
+                            "review": reviews[number], "errors": [], "timing": {"path": "human"}})
                 continue
             use_ocr = number in ocr
             cached = read_page(checkpoint_path(number)) if checkpoint else None
@@ -186,12 +198,33 @@ def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_
                                       "kind": cached["kind"]}
                 emit("page_finished", page=number, status="review_needed" if cached["review"] else "success",
                      **page_times[number])
+                if notify:
+                    notify({"event": "page_result", "page": number, "chunks": cached["chunks"],
+                            "review": cached["review"], "errors": [], "timing": page_times[number]})
                 resumed += 1
                 continue
             stages, layout_seconds = {}, 0.
+            grid_seconds = 0.
+            path = "native_text" if number in simple else "docling"
             structure_start = None
             before = reader.times.copy()
+            @lru_cache(maxsize=1)
+            def ruled():
+                import pdfplumber
+                with pdfplumber.open(BytesIO(pdf), pages=[number]) as document:
+                    return document.pages[0].find_tables()
+
+            @lru_cache(maxsize=1)
+            def mappings():
+                return fonts.page(number) if damaged(native_text[number]) else {}
             try:
+                native_grid = None
+                if number not in simple and not use_ocr and page_batch_size == 1:
+                    emit("stage_started", stage="native_grid", page=number)
+                    tick = perf_counter()
+                    with closing(source[number-1]) as page:
+                        native_grid = native_ruled_page(page, number, mappings, ruled)
+                    grid_seconds = perf_counter() - tick
                 if number in simple:
                     emit("stage_started", stage="native_text", page=number)
                     tick = perf_counter()
@@ -199,6 +232,12 @@ def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_
                                                    "text": native_text[number]}])
                     reader.times["chunking"] += perf_counter() - tick
                     review, errors = {"CHECK_NATIVE_READING_ORDER"}, set()
+                elif native_grid:
+                    path = "native_grid"
+                    blocks, errors = native_grid, set()
+                    review = {"CHECK_TABLE_CELLS_AND_UNITS", "CHECK_NATIVE_READING_ORDER"}
+                    if any(r"\frac" in chunk["text"] for chunk in blocks):
+                        review.add("CHECK_FORMULA_STRUCTURE")
                 else:
                     if number not in batch_pages:
                         group = [number] if use_ocr else page_group(pending, number, page_batch_size)
@@ -226,14 +265,8 @@ def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_
                             errors.add("SOURCE_TEXT_LOSS")
                     else:
                         with closing(source[number-1]) as page:
-                            mappings = fonts.page(number) if damaged(native_text[number]) else {}
-                            @lru_cache(maxsize=1)
-                            def ruled():
-                                import pdfplumber
-                                with pdfplumber.open(BytesIO(pdf), pages=[number]) as document:
-                                    return document.pages[0].find_tables()
                             blocks, review, errors = native_chunks(
-                                page, number, native_text[number], doc, reader, mappings, ruled,
+                                page, number, native_text[number], doc, reader, mappings(), ruled,
                                 event=lambda stage, **data: emit("stage_started", page=number, stage=stage, **data))
             except (ValueError, RuntimeError, OSError, MemoryError) as exc:
                 blocks, review, errors = [], set(), {"PAGE_PROCESSING_FAILED:" + type(exc).__name__}
@@ -245,7 +278,7 @@ def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_
                                   "conversion": round(layout_seconds, 3), "conversion_stages": stages,
                                   "structure": round(structure_seconds, 3),
                                   "conversion_pages": batch_pages if layout_seconds else [],
-                                  "path": "native_text" if number in simple else "docling",
+                                  "path": path, "native_grid": round(grid_seconds, 3),
                                   "full_ocr": use_ocr,
                                   **{k: round(v-before[k], 3) for k,v in reader.times.items()}}
             if errors:
@@ -254,11 +287,14 @@ def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_
                 reviews[number] = sorted(review)
             chunks.extend(blocks)
             if checkpoint and not errors:
-                path = checkpoint_path(number)
+                checkpoint_file = checkpoint_path(number)
                 record = {"chunks": blocks, "review": sorted(review), "errors": [], "kind": page_times[number]["kind"]}
-                write_json(path, {"page": record, "digest": digest([path.name, record])})
+                write_json(checkpoint_file, {"page": record, "digest": digest([checkpoint_file.name, record])})
             emit("page_finished", page=number, status="failed" if errors else "review_needed" if review else "success",
-                 errors=sorted(errors), review=sorted(review), **page_times[number])
+                 errors=sorted(errors), review=sorted(review), peak_rss_mib=peak_rss_mib(), **page_times[number])
+            if notify:
+                notify({"event": "page_result", "page": number, "chunks": blocks,
+                        "review": sorted(review), "errors": sorted(errors), "timing": page_times[number]})
     emit("run_finished", pages=len(selected), failed_pages=len(failures), reused_pages=resumed,
          peak_rss_mib=peak_rss_mib())
     return {"pipeline": policy, "reused_pages": resumed,
@@ -269,7 +305,7 @@ def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_
             "peak_cuda_mib": round(torch.cuda.max_memory_allocated()/2**20) if device == "cuda" else None}
 
 
-if __name__ == "__main__":
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--models", type=Path, required=True)
     parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
@@ -278,6 +314,7 @@ if __name__ == "__main__":
     parser.add_argument("--page", type=int, action="append")
     parser.add_argument("--page-batch-size", type=int, choices=range(1,9), default=1)
     parser.add_argument("--checkpoint", type=Path)
+    parser.add_argument("--page-timeout", type=int, help="Terminate and record a page exceeding this many seconds")
     parser.add_argument("--progress", type=Path)
     parser.add_argument("--pdf", type=Path)
     parser.add_argument("--reviewed-pages", type=Path, help="Verified local transcription for this PDF digest")
@@ -285,12 +322,27 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.output.exists():
         parser.error("--output already exists")
-    data = extract(args.pdf.read_bytes() if args.pdf else sys.stdin.buffer.read(),
-                   args.models.resolve(), args.device, args.ocr_page, args.page,
-                   json.loads(args.reviewed_pages.read_text(encoding="utf-8-sig")) if args.reviewed_pages else None,
-                   batch_size=args.batch_size, checkpoint=args.checkpoint,
-                   progress=args.progress or args.output.with_suffix(".progress.jsonl"),
-                   page_batch_size=args.page_batch_size)
+    if args.page_timeout is not None:
+        if args.page_timeout < 1 or args.page_batch_size != 1 or not args.checkpoint:
+            parser.error("--page-timeout requires positive seconds, --checkpoint and single-page conversion")
+        if args.reviewed_pages:
+            parser.error("Apply reviewed pages separately from timeout-protected verification")
+        from docling_watchdog import extract_bounded
+        run = extract_bounded
+        options = {"timeout": args.page_timeout}
+    else:
+        run = extract
+        options = {}
+    data = run(args.pdf.read_bytes() if args.pdf else sys.stdin.buffer.read(),
+               args.models.resolve(), args.device, args.ocr_page, args.page,
+               json.loads(args.reviewed_pages.read_text(encoding="utf-8-sig")) if args.reviewed_pages else None,
+               batch_size=args.batch_size, checkpoint=args.checkpoint,
+               progress=args.progress or args.output.with_suffix(".progress.jsonl"),
+               page_batch_size=args.page_batch_size, **options)
     with args.output.open("xb") as file:
         file.write(json.dumps(data, ensure_ascii=False).encode("utf-8"))
     print(json.dumps({key: data[key] for key in ("pages", "errors", "review", "seconds", "peak_cuda_mib")}))
+
+
+if __name__ == "__main__":
+    main()

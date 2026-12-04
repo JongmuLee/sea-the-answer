@@ -4,22 +4,24 @@ import re
 from api.docling_chunks import damaged, pack_table
 
 
-def ruled_header_chunks(table, caption, glyphs, render):
-    """Read one ruled grid with merged header cells and a full-width note."""
+def table_note_start(value):
+    return re.match(r"^(?:\(\s*비\s*고\s*\)|비\s*고(?=\s|$)|Notes?\b)", value.strip(), re.I)
+
+
+def ruled_header_chunks(table, caption, glyphs, render, *, allow_flat=False):
+    """Read a physical grid with merged headings and an optional ruled note."""
     if not caption or len(table.rows) < 4:
         return None
     left, top, right, _ = table.bbox
     first = [box for box in table.rows[0].cells if box]
     last = [box for box in table.rows[-1].cells if box]
-    if not first or len(last) != 1 or (last[0][0], last[0][2]) != (left, right):
+    if not first:
         return None
     body_top = max(box[3] for box in first)
-    note_box = last[0]
-    if min(box[3] for box in first) == body_top or body_top >= note_box[1]:
-        return None
+    note_box = last[0] if len(last) == 1 and (last[0][0], last[0][2]) == (left, right) else None
     xs = sorted({x for box in table.cells for x in (box[0], box[2])})
     ys = sorted({y for box in table.cells for y in (box[1], box[3])})
-    if len(xs) < 8 or len(xs)*len(ys)*len(table.cells) > 2_000_000:
+    if len(xs) < (2 if allow_flat else 8) or len(xs)*len(ys)*len(table.cells) > 2_000_000:
         return None
     if not all(box[3] <= body_top or box[1] >= body_top for box in table.cells):
         return None
@@ -32,13 +34,21 @@ def ruled_header_chunks(table, caption, glyphs, render):
     values = {box: render(chars) if chars else "" for box, chars in selected.items()}
     if any(chars and not values[box] for box, chars in selected.items()):
         return None
-    note = values[note_box]
-    if not re.match(r"^\(\s*비\s*고\s*\)|^Notes?\b", note, re.I):
+    note = values[note_box] if note_box else ""
+    if note_box and not table_note_start(note):
+        # A checklist can have one column with all rows spanning its width.
+        if len(xs) != 2:
+            return None
+        note_box, note = None, ""
+    if not allow_flat and (not note_box or min(box[3] for box in first) == body_top):
+        return None
+    body_bottom = note_box[1] if note_box else table.bbox[3]
+    if body_top >= body_bottom:
         return None
 
     grid = []
     for start, end in zip(ys, ys[1:]):
-        if end > note_box[1]:
+        if end > body_bottom:
             break
         row = []
         y = (start+end)/2
@@ -63,7 +73,8 @@ def ruled_header_chunks(table, caption, glyphs, render):
     if not all(labels):
         return None
     # A single physical value spanning sibling columns applies to each column.
-    return pack_table(caption + "\n" + note, labels, [[cell(box) for box in row] for row in rows])
+    prefix = caption + "\n" + note if note else caption
+    return pack_table(prefix, labels, [[cell(box) for box in row] for row in rows])
 
 
 def nearby_caption(box, glyphs, render):

@@ -30,6 +30,107 @@ def bounds(glyphs):
     return min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)
 
 
+def positioned_glyphs(page, fonts):
+    from docling_native import metrics
+
+    height = page.get_height()
+    glyphs = []
+    with closing(page.get_textpage()) as layer:
+        for i in range(layer.count_chars()):
+            char = layer.get_text_range(i, 1)
+            l, b, r, t = layer.get_charbox(i)
+            glyphs.append(Glyph(char, (l, height-t, r, height-b), *metrics(layer, i, char, fonts, height)))
+    return glyphs
+
+
+def fraction_note(chars):
+    """Restore horizontal runs of simple fractions from explicit font rules."""
+    bars = sorted((g for g in chars if g.symbol == "―"), key=lambda g: g.box[1])
+    if not bars:
+        return ""
+    groups = []
+    for bar in bars:
+        if not groups or abs(bar.box[1] - groups[-1][0].box[1]) > 1:
+            groups.append([])
+        groups[-1].append(bar)
+
+    placed = []
+    remaining = list(chars)
+    for group in groups:
+        top = min(g.box[1] for g in group)
+        bottom = max(g.box[3] for g in group)
+        if len(group) < 2:
+            return ""
+        row = [g for g in remaining if g.baseline is not None and top-8 <= g.baseline <= bottom+12]
+        if not all(any(g is bar for g in row) for bar in group):
+            return ""
+        pieces = []
+        used = set()
+        for bar in group:
+            left, y, right, end = bar.box
+            if right-left < 5 * (end-y):
+                return ""
+            # Italic glyph overhang can extend across the bar edge, its center cannot.
+            operands = [g for g in row if g.symbol != "―" and left < (g.box[0]+g.box[2])/2 < right]
+            above = [g for g in operands if g.box[3] < y]
+            below = [g for g in operands if g.box[1] > end]
+            if not above or not below or len(above)+len(below) != len(operands):
+                return ""
+
+            def term(glyphs):
+                return linear_math(sorted(glyphs, key=lambda g: g.box[0]))
+
+            numerator, denominator = term(above), term(below)
+            current = {id(g) for g in operands}
+            factor = r"(?:\d+|[A-Za-z](?:_\{[A-Za-z0-9]+\})?)"
+            if (not numerator or used & current
+                    or not re.fullmatch(f"{factor}(?:[+−-]{factor})*", denominator)):
+                return ""
+            used.update(current)
+            pieces.append((left, r"\frac{" + numerator + "}{" + denominator + "}"))
+        baseline = sorted((g for g in row if g.symbol != "―" and id(g) not in used), key=lambda g: g.box[0])
+        anchors = [g for g in baseline if (g.symbol or g.text) == "="]
+        if not anchors:
+            return ""
+        boundaries = sorted((bar.box[0], bar.box[2]) for bar in group)
+        if any(right > next_left for (_,right),(next_left,_) in zip(boundaries, boundaries[1:])):
+            return ""
+        consumed = 0
+        for left, right in zip([-float("inf"), *(b[1] for b in boundaries)],
+                               [*(b[0] for b in boundaries), float("inf")]):
+            segment = [g for g in baseline if left < (g.box[0]+g.box[2])/2 < right]
+            if not segment:
+                continue
+            if not any(abs(g.baseline-a.baseline) <= 1.3 for g in segment for a in anchors):
+                return ""
+            value = linear_math(segment)
+            if not value or any(abs(g.baseline-a.baseline) > 6 for g in segment for a in anchors):
+                return ""
+            pieces.append((segment[0].box[0], value))
+            consumed += len(segment)
+        if consumed != len(baseline):
+            return ""
+        placed.append((top, r"\(" + "".join(value for _, value in sorted(pieces)) + r"\)"))
+        remove = {id(g) for g in row}
+        remaining = [g for g in remaining if id(g) not in remove]
+    # Keep the original note paragraphs before, between and after the equations.
+    output = []
+    for top, equation in placed:
+        before = [g for g in remaining if g.baseline is not None and g.baseline < top]
+        if before and not (value := native_cell_text(before) or positioned_lines(before)):
+            return ""
+        if before:
+            output.append(value)
+            remove = {id(g) for g in before}
+            remaining = [g for g in remaining if id(g) not in remove]
+        output.append(equation)
+    if remaining:
+        if not (value := native_cell_text(remaining) or positioned_lines(remaining)):
+            return ""
+        output.append(value)
+    return "\n".join(output)
+
+
 def simple_radical(chars):
     """Read a single operand only when the root and its rule bound it."""
     symbols = [g.symbol or g.text for g in chars]
@@ -90,6 +191,10 @@ def native_cell_text(chars):
         while i < len(line):
             g = line[i]
             symbol = g.symbol or g.text
+            if (symbol == "\u00ad" and i == 0
+                    and i+1 < len(line) and line[i+1].text.isdigit() and g.box[2] > g.box[0]
+                    and 0 <= line[i+1].box[0] - g.box[2] <= .3 * height):
+                symbol = "−"
             gap = g.box[0] - previous.box[2] if previous else 0.
             if previous and gap < -.3 * height:
                 return ""
@@ -136,6 +241,81 @@ def native_cell_text(chars):
     return "\n".join(result) + wrapped_note
 
 
+def positioned_cell_text(chars):
+    """Read mixed faces and physically attached letter indexes within one cell."""
+    if value := native_cell_text(chars) or fraction_note(chars):
+        return value
+    if value := linear_math(chars):
+        if "_{" in value or "^{" in value:
+            return r"\(" + value + r"\)"
+    return positioned_lines(chars)
+
+
+def positioned_lines(chars):
+    if not chars or any(g.baseline is None or damaged(g.symbol or g.text) or g.symbol in ("―", "√", "∑")
+                        for g in chars):
+        return ""
+    lines = []
+    for glyph in sorted(chars, key=lambda g: (g.baseline, g.box[0])):
+        if not lines or glyph.baseline-lines[-1][0].baseline > 1:
+            lines.append([])
+        lines[-1].append(glyph)
+    for line in lines:
+        line.sort(key=lambda g: g.box[0])
+    attached = {}
+    for i, line in enumerate(lines):
+        value = "".join(g.symbol or g.text for g in line)
+        if not re.fullmatch(r"[A-Za-z]+", value):
+            continue
+        for previous in filter(None, reversed(lines[:i])):
+            height = max(g.box[3]-g.box[1] for g in previous)
+            shift = line[0].baseline - previous[0].baseline
+            if shift > .65*height:
+                continue
+            if shift < .18*height:
+                break
+            # A lower index tracks the right edge of its base. Reject an
+            # ambiguous match rather than attaching it to a neighboring label.
+            groups = []
+            for glyph in line:
+                if not groups or glyph.box[0]-groups[-1][-1].box[2] > .5*height:
+                    groups.append([])
+                groups[-1].append(glyph)
+            resolved = []
+            for group in groups:
+                start = group[0]
+                bases = [g for g in previous if (g.symbol or g.text).isascii()
+                         and (g.symbol or g.text).isalpha()
+                         and -.42*height <= start.box[0]-g.box[2] <= .24*height
+                         and max(c.size for c in group) <= .82*g.size]
+                if len(group) > 5 or len(bases) != 1 or id(bases[0]) in attached:
+                    break
+                resolved.append((id(bases[0]), "".join(c.symbol or c.text for c in group)))
+            if resolved and len(resolved) == len(groups):
+                attached.update(resolved)
+                line.clear()
+                break
+            if any(base.box[0] <= g.box[0] <= base.box[2] for base in previous for g in line):
+                return ""
+    parts = []
+    for line in filter(None, lines):
+        pieces = []
+        height = max(g.box[3]-g.box[1] for g in line)
+        for index, glyph in enumerate(line):
+            symbol = glyph.symbol or glyph.text
+            if index:
+                previous = line[index-1]
+                gap = glyph.box[0] - previous.box[2]
+                if gap < -.32*height:
+                    return ""
+                if gap > .34*height:
+                    pieces.append(" ")
+            index_label = attached.get(id(glyph))
+            pieces.append(r"\(" + symbol + "_{" + index_label + r"}\)" if index_label else symbol)
+        parts.append("".join(pieces))
+    return "\n".join(parts)
+
+
 def linear_math(chars):
     """Accept a single baseline with unambiguous, smaller raised/lowered glyphs.
 
@@ -144,28 +324,51 @@ def linear_math(chars):
     if not chars or any(g.baseline is None or not g.size for g in chars):
         return ""
     base = max(chars, key=lambda g: g.size)
-    height = max(1, base.box[3] - base.box[1])
+    height = max(1, max(g.box[3]-g.box[1] for g in chars
+                        if g.size >= .9*base.size and abs(g.baseline-base.baseline) <= 1))
     previous = None
+    index = []
+    index_y = None
     pieces = []
+
+    def attach_index():
+        value = "".join(index)
+        if not re.fullmatch(r"[A-Za-z0-9αβγσ−-]+|\d+[./]\d+|(?:\(\d+\))+", value):
+            return False
+        pieces.append(("^" if index_y < base.baseline else "_") + "{" + value + "}")
+        index.clear()
+        return True
+
     for g in chars:
         symbol = g.symbol or g.text
-        if not re.fullmatch(r"[A-Za-z0-9σ≤≥<>=+.()/․]", symbol):
+        if not re.fullmatch(r"[A-Za-z0-9ασβγ≤≥<>=+,−.()/%°․\[\]{}*-]", symbol):
             return ""
-        if previous and g.box[0] < previous.box[2] - .2 * height:
-            # A lower index can sit below the overhang of an italic base.
-            if not (g.size < .82*previous.size and g.box[0] > (previous.box[0]+previous.box[2])/2
-                    and .18*height < abs(g.baseline-previous.baseline) < height):
-                return ""
+        if previous and (g.box[0] <= previous.box[0] or g.box[2] <= previous.box[2] - .12*height
+                         or g.box[0] < previous.box[2] - (.40 if index else .34)*height):
+            return ""
         dy = g.baseline - base.baseline
         if g.size >= .9 * base.size and abs(dy) <= .18 * height:
-            pieces.append(r"\cdot " if symbol == "․" else symbol)
-        elif (previous and previous.size >= .9 * base.size and g.size <= .82 * base.size
-              and .18 * height < abs(dy) <= height and symbol.isalnum()
-              and g.box[0] - previous.box[2] <= .5 * height):
-            pieces.append(("^" if dy < 0 else "_") + "{" + symbol + "}")
+            if index and not attach_index():
+                return ""
+            pieces.append({"․": r"\cdot ", "%": r"\%", "{": r"\{", "}": r"\}"}.get(symbol, symbol))
+        elif (previous and g.size <= .82 * base.size
+              and .18 * height < abs(dy) <= .85*height and (symbol.isalnum() or symbol in "−-./()")
+              and g.box[0] - previous.box[2] <= .46 * height):
+            if index:
+                if abs(g.baseline-index_y) > .12*height:
+                    return ""
+            else:
+                preceding = previous.symbol or previous.text
+                opening = {")": "(", "]": "["}.get(preceding)
+                if not preceding.isalnum() and not (dy < 0 and opening in pieces):
+                    return ""
+                index_y = g.baseline
+            index.append(symbol)
         else:
             return ""
         previous = g
+    if index and not attach_index():
+        return ""
     return "".join(pieces)
 
 
@@ -204,7 +407,21 @@ def native_expression(chars, *, allow_linear=True):
             below.append(g)
         else:
             return ""
-    if not (before and after and above and below):
+    if not above or not below:
+        return ""
+    # A single ruled fraction followed by a baseline factor, as printed in
+    # dimension cells. Keep the ordinary grouped-fraction rule below for
+    # delimiters and powers.
+    if not before and not any(g.symbol == "√" for g in chars):
+        num, den = linear_math(above), linear_math(below)
+        suffix = linear_math(after)
+        if (re.fullmatch(r"\d+", num) and re.fullmatch(r"\d+", den)
+                and (not after or (re.fullmatch(r"[A-Za-z]", suffix)
+                                   and after[0].box[0]-right < .7*(right-left)
+                                   and top <= after[0].baseline <= bounds(below)[3]))):
+            return r"\frac{" + num + "}{" + den + "}" + suffix
+        return ""
+    if not before or not after:
         return ""
     opening, closing = before[-1], after[0]
     if (opening.symbol or opening.text, closing.symbol or closing.text) != ("(", ")"):
@@ -258,6 +475,67 @@ def native_dimension_lines(chars):
     return r"\begin{array}{lll}" + r" \\ ".join(values) + r"\end{array}"
 
 
+def inline_structures(glyphs):
+    """Replace only the glyphs owned by a verified inline root or fraction."""
+    if not any(g.symbol in ("√", "―") for g in glyphs):
+        return glyphs
+    visible = [i for i,g in enumerate(glyphs) if g.text.strip()]
+    replacements, consumed = {}, set()
+
+    def replace(indexes, latex):
+        if any(i in consumed for i in indexes):
+            return
+        box = bounds([glyphs[i] for i in indexes])
+        replacements[min(indexes)] = Glyph(r"\(" + latex + r"\)", box)
+        consumed.update(indexes)
+        # PDFium inserts synthetic spaces between stacked glyphs.
+        consumed.update(i for i in range(min(indexes), max(indexes))
+                        if glyphs[i].text == " " and glyphs[i].inside(box))
+
+    for j,(a,b,c) in enumerate(zip(visible, visible[1:], visible[2:])):
+        if glyphs[a].symbol != "√":
+            continue
+        chars = [glyphs[i] for i in (a,b,c)]
+        if not (latex := simple_radical(chars)):
+            continue
+        _, rule, operand = chars
+        if j+3 < len(visible):
+            next_glyph = glyphs[visible[j+3]]
+            x = (next_glyph.box[0]+next_glyph.box[2])/2
+            if rule.box[0] < x < rule.box[2] and next_glyph.inside(
+                    (rule.box[0], rule.box[1], rule.box[2], operand.box[3]+1)):
+                continue
+        replace((a,b,c), latex)
+
+    for i in visible:
+        bar = glyphs[i]
+        if bar.symbol != "―" or i in consumed or bar.baseline is None:
+            continue
+        left, top, right, bottom = bar.box
+        width = right-left
+        if not 0 < bottom-top < width/5:
+            continue
+        operands = [k for k in visible if k != i and k not in consumed
+                    and glyphs[k].baseline is not None
+                    and abs(glyphs[k].baseline-bar.baseline) <= min(1.8*width, 12)
+                    and left < (glyphs[k].box[0]+glyphs[k].box[2])/2 < right
+                    and glyphs[k].box[1] < bottom+width and glyphs[k].box[3] > top-width]
+        above = [k for k in operands if glyphs[k].box[3] < top]
+        below = [k for k in operands if glyphs[k].box[1] > bottom]
+        if not above or not below or len(above)+len(below) != len(operands):
+            continue
+        if any(glyphs[k].symbol == "√" and abs(glyphs[k].box[2]-left) < 2
+               and abs(glyphs[k].box[1]-top) < 2 for k in visible if k not in consumed):
+            continue
+        terms = [linear_math(sorted((glyphs[k] for k in band), key=lambda g:g.box[0]))
+                 for band in (above, below)]
+        if (width <= 3*max(glyphs[k].box[3]-glyphs[k].box[1] for k in above+below)
+                and all(re.fullmatch(r"\d+", term) for term in terms)):
+            replace([i,*above,*below], r"\frac{" + terms[0] + "}{" + terms[1] + "}")
+    return [replacements[i] if i in replacements else glyph for i,glyph in enumerate(glyphs)
+            if i not in consumed or i in replacements]
+
+
 def join_math_glyphs(glyphs):
     """Keep adjacent unmapped symbols and their subscripts in one OCR crop."""
     result = []
@@ -265,14 +543,26 @@ def join_math_glyphs(glyphs):
     spaces = []
 
     def finish():
+        if run and result and re.fullmatch("[A-Za-z]", result[-1].text):
+            base = result[-1]
+            value = linear_math([base,*run])
+            if value.startswith((base.text+"^{", base.text+"_{")):
+                result[-1] = Glyph(r"\(" + value + r"\)", bounds([base,*run]))
+                run.clear()
         if len(run) == 1:
             result.extend(run)
         elif run:
             value = linear_math(run)
-            result.append(Glyph(value or "".join(g.text for g in run), bounds(run)))
+            if value:
+                # Keep plain chemical symbols searchable and make actual indices explicit.
+                if "_{" in value or "^{" in value or "\\" in value:
+                    value = r"\(" + value + r"\)"
+                result.append(Glyph(value, bounds(run)))
+            else:
+                result.append(Glyph("".join(g.text for g in run), bounds(run)))
         run.clear()
 
-    for glyph in glyphs:
+    for glyph in inline_structures(glyphs):
         if run and not glyph.text.strip():
             spaces.append(glyph)
             continue
@@ -408,8 +698,19 @@ class RegionReader:
 
 def merge_regions(glyphs, regions, repair, prose):
     """Each positioned glyph belongs to at most one replacement; preserve other text."""
-    blocks, pending, emitted = [], [], set()
+    stream = []
+    outside = []
     for glyph in glyphs:
+        if any(glyph.inside(box) for box, _ in regions):
+            stream.extend(join_math_glyphs(outside))
+            outside.clear()
+            stream.append(glyph)
+        else:
+            outside.append(glyph)
+    stream.extend(join_math_glyphs(outside))
+
+    blocks, pending, emitted = [], [], set()
+    for glyph in stream:
         owners = [i for i, (box, _) in enumerate(regions) if glyph.text.strip() and glyph.inside(box)]
         if len(owners) > 1:
             raise ValueError("OVERLAPPING_STRUCTURES")
@@ -428,8 +729,60 @@ def merge_regions(glyphs, regions, repair, prose):
     return blocks
 
 
+def native_ruled_page(page, number, fonts, ruled):
+    """Bypass the layout model only for a verified, page-dominant ruled grid."""
+    from pypdfium2.raw import FPDF_PAGEOBJ_IMAGE, FPDF_PAGEOBJ_PATH, FPDF_PAGEOBJ_TEXT
+    from docling_tables import nearby_caption, ruled_header_chunks
+
+    if page.get_rotation():
+        return None
+    objects = list(page.get_objects(max_depth=1))
+    if sum(o.type == FPDF_PAGEOBJ_PATH for o in objects) < 18:
+        return None
+    tables = ruled()
+    if len(tables) != 1:
+        return None
+    table = tables[0]
+    left, top, right, bottom = table.bbox
+    width, height = page.get_size()
+    if right-left < .65*width or bottom-top < .55*height or len(table.columns) < 7:
+        return None
+    for obj in objects:
+        if obj.type in (FPDF_PAGEOBJ_TEXT, FPDF_PAGEOBJ_PATH):
+            continue
+        if obj.type != FPDF_PAGEOBJ_IMAGE:
+            return None
+        l, b, r, t = obj.get_bounds()
+        if r-l > .05*width or t-b > .03*height or (b < height-top and t > height-bottom):
+            return None
+    glyphs = positioned_glyphs(page, fonts())
+    inside, outside = [], []
+    for glyph in glyphs:
+        if not glyph.text.strip():
+            continue
+        if glyph.inside(table.bbox):
+            inside.append(glyph)
+        else:
+            outside.append(glyph)
+    if any(top < (g.box[1]+g.box[3])/2 < bottom or damaged(g.symbol or g.text)
+           or g.symbol == "―" for g in outside):
+        return None
+    caption = nearby_caption(table.bbox, glyphs, native_cell_text)
+    if not caption:
+        return None
+    parts = ruled_header_chunks(table, caption, inside, positioned_cell_text)
+    if not parts:
+        return None
+
+    def prose(value):
+        return preprocess_sections([{"page": number, "heading": f"페이지 {number}", "text": value}]) if value.strip() else []
+
+    table_blocks = [{"page": number, "heading": caption[:200], "text": value} for value in parts]
+    return merge_regions(glyphs, [(table.bbox, table_blocks)], lambda g: g.symbol or g.text, prose)
+
+
 def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, event=None):
-    from docling_tables import nearby_caption, panel_chunks, recover_headers, ruled_header_chunks
+    from docling_tables import nearby_caption, panel_chunks, recover_headers, ruled_header_chunks, table_note_start
 
     heading = f"페이지 {number}"
     review, errors = set(), set()
@@ -445,13 +798,7 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
         return prose(source), {"CHECK_NATIVE_READING_ORDER"}, errors
 
     height = page.get_height()
-    glyphs = []
-    from docling_native import metrics
-    with closing(page.get_textpage()) as layer:
-        for i in range(layer.count_chars()):
-            char = layer.get_text_range(i, 1)
-            l, b, r, t = layer.get_charbox(i)
-            glyphs.append(Glyph(char, (l, height-t, r, height-b), *metrics(layer, i, char, fonts, height)))
+    glyphs = positioned_glyphs(page, fonts)
 
     images, cache = {}, {}
     pending = {}
@@ -459,13 +806,13 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
     def resolved_cell(chars):
         if value := native_dimension_lines(chars):
             return r"\(" + value + r"\)"
-        if value := native_cell_text(chars):
+        if value := positioned_cell_text(chars):
             return value
         if value := native_expression(chars, allow_linear=False):
             return r"\(" + value + r"\)"
         return ""
 
-    def recognize(chars, single=False, *, collect=False, allow_linear=True, glyph_fallback=False):
+    def recognize(chars, single=False, *, collect=False, allow_linear=True):
         if value := native_expression(chars, allow_linear=allow_linear):
             return value
         # Reuse repeated crops only if dimensions, mode and pixels all match.
@@ -493,9 +840,7 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
                     flush()
                 return ""
             if event:
-                event("glyph_ocr" if single else "glyph_formula" if glyph_fallback else "formula", crops=1)
-            if glyph_fallback:
-                reader.times["glyph_formula_calls"] += 1
+                event("glyph_ocr" if single else "formula", crops=1, bounds=list(box))
             cache[key] = reader.read(chip, single)
             reader.remember_crop(key, cache[key])
         return cache[key]
@@ -509,21 +854,76 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
                 reader.remember_crop(key, value)
             pending.clear()
 
-    def repair(g):
+    def repair(g, scope="prose"):
         if g.symbol:
+            if g.symbol in ("√", "―", "∑"):
+                flag_glyph(g, scope, "UNRESOLVED_FORMULA_REGION")
             return g.symbol
         review.add("CHECK_OCR_AGAINST_PAGE")
-        value = recognize([g], True) if len(g.text) == 1 else ""
-        if not re.fullmatch("[A-Za-z]", value):
-            latex = recognize([g], glyph_fallback=True)
-            value = r"\(" + latex + r"\)" if latex else ""
-        if not value:
-            errors.add("UNMAPPED_GLYPH")
-        return value or g.text
+        if len(g.text) == 1:
+            value = recognize([g], True)
+            if re.fullmatch("[A-Za-z]", value):
+                return value
+        flag_glyph(g, scope, "UNMAPPED_GLYPH")
+        return g.text
+
+    def flag_glyph(glyph, scope, code):
+        errors.add(code)
+        if event:
+            codes = sorted({f"U+{ord(c):04X}" for c in glyph.text if damaged(c)})
+            event("glyph_unresolved", scope=scope, code=code, bounds=[round(x, 2) for x in glyph.box],
+                  private_codes=codes)
+
+    def flag_region(item, box, code, **details):
+        errors.add(code)
+        if event:
+            event("structure_unresolved", scope=item.self_ref, code=code,
+                  bounds=[round(x, 2) for x in box], **details)
+
+    def has_korean(chars):
+        return any(re.search("[가-힣]", g.text) for g in chars)
 
     def rect(bbox):
         box = bbox.to_top_left_origin(page_height=height)
         return box.l, box.t, box.r, box.b
+
+    def formula_text(item, chars):
+        value = "" if has_korean(chars) else recognize(chars, allow_linear=False)
+        if not value:
+            if event:
+                event("formula_unresolved", scope=item.self_ref, code="INCOMPLETE_FORMULA",
+                      bounds=[round(x, 2) for x in rect(item.prov[0].bbox)])
+            errors.add("INCOMPLETE_FORMULA")
+            return ""
+        units = re.findall(r"(?<![A-Za-z])(?:mm|MPa|kPa|kN)(?![A-Za-z])", "".join(g.text for g in chars))
+        if any(unit not in re.sub(r"\s+", "", value) for unit in units):
+            errors.add("FORMULA_UNIT_LOSS")
+            return ""
+        return r"\[" + value + r"\]"
+
+    def note_text(chars, area, item):
+        # A footer can contain display equations independently identified by
+        # Docling. Their source glyphs belong to the footer, exactly once.
+        replacements, owned = [], set()
+        for other in items:
+            if other.label.value != "formula" or len(other.prov) != 1:
+                continue
+            l, t, r, b = box = rect(other.prov[0].bbox)
+            if area[0] <= l < r <= area[2] and area[1] <= t < b <= area[3]:
+                anchored = [g for g in chars if g.text.strip() and g.inside(box)]
+                if anchored and (value := formula_text(other, anchored)):
+                    replacements.append((box, ["\n" + value + "\n"]))
+                    owned.add(other.self_ref)
+        if replacements:
+            try:
+                values = merge_regions(chars, replacements, lambda g: repair(g, f"{item.self_ref}:note"),
+                                       lambda value: [value] if value else [])
+                return "".join(values).strip(), owned
+            except ValueError as exc:
+                errors.add(str(exc))
+        value = positioned_cell_text([g for g in chars if g.text.strip()]) or "".join(
+            repair(g, f"{item.self_ref}:note") if damaged(g.text) else g.text for g in join_math_glyphs(chars))
+        return value.strip(), set()
 
     def note_end(item, footer):
         """Leave tables printed inside a note available as independent regions."""
@@ -538,68 +938,96 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
         return min(nested_tops, default=bottom)
 
     def ruled_table(item, box):
-        if not ruled or item.data.num_cols < 7:
+        if not ruled:
             return None
-        candidates = [table for table in ruled()
-                      if max(abs(a-b) for a,b in zip(table.bbox[:3],box[:3])) <= 6
-                      and (abs(box[3]-table.bbox[3]) <= 6
-                           or (table.rows[-1].cells[0] and abs(box[3]-table.rows[-1].cells[0][1]) <= 6))]
+        candidates = []
+        for table in ruled():
+            if max(abs(a-b) for a,b in zip(table.bbox[:3],box[:3])) > 6:
+                continue
+            if abs(box[3]-table.bbox[3]) <= 6:
+                candidates.append(table)
+                continue
+            last = set(table.rows[-1].cells) - {None}
+            if len(last) != 1:
+                continue
+            footer = next(iter(last))
+            if ((footer[0], footer[2]) != (table.bbox[0], table.bbox[2])
+                    or not footer[1]-6 <= box[3] <= footer[3]+6):
+                continue
+            text = "".join(g.symbol or g.text for g in glyphs if g.inside(footer)).strip()
+            if table_note_start(text):
+                candidates.append(table)
         if len(candidates) != 1:
             return None
         table = candidates[0]
-        label = item.caption_text(doc).strip() or nearby_caption(box, glyphs, native_cell_text) or heading
-        if damaged(label):
+        numbered = nearby_caption(table.bbox, glyphs, native_cell_text)
+        label = numbered or item.caption_text(doc).strip() or heading
+        if damaged(label) or not numbered and item.data.num_cols < 7:
             return None
-        footer = table.rows[-1].cells[0]
+        last = set(table.rows[-1].cells) - {None}
+        footer = next(iter(last)) if len(last) == 1 else None
+        if footer and (footer[0], footer[2]) != (table.bbox[0], table.bbox[2]):
+            footer = None
         end = note_end(item, footer) if footer else table.bbox[3]
         area = (*table.bbox[:3], end)
         inside = [g for g in glyphs if g.text.strip() and g.inside(area)]
-        parts = ruled_header_chunks(table, label, inside, native_cell_text)
+        parts = ruled_header_chunks(table, label, inside, positioned_cell_text, allow_flat=bool(numbered))
         if parts:
             return area, [{"page": number, "heading": label[:200], "text": part} for part in parts]
         return None
+
+    # An independently verified ruled grid includes any equations in its note.
+    # Exclude those child regions before scheduling image inference.
+    ruled_regions = {}
+    for item in items:
+        if item.label.value == "table" and len(item.prov) == 1:
+            region = ruled_table(item, rect(item.prov[0].bbox))
+            if region:
+                ruled_regions[item.self_ref] = region
+    items = [item for item in items if item.label.value != "formula" or len(item.prov) != 1
+             or not any(box[0] <= l and box[1] <= t and r <= box[2] and b <= box[3]
+                        for box, _ in ruled_regions.values() for l, t, r, b in [rect(item.prov[0].bbox)])]
 
     # Schedule only complex regions; use the same crop key when consuming results.
     for item in items:
         area = rect(item.prov[0].bbox)
         selected = [g for g in glyphs if g.text.strip() and g.inside(area)]
-        if item.label.value == "formula" and selected:
+        if item.label.value == "formula" and selected and not has_korean(selected):
             recognize(selected, collect=True, allow_linear=False)
-        elif item.label.value == "table" and not (ruled and item.data.num_cols >= 6):
+        elif item.label.value == "table" and item.self_ref not in ruled_regions and not (ruled and item.data.num_cols >= 6):
             for cell in item.data.table_cells:
                 if cell.bbox:
                     inside = [g for g in selected if g.inside(rect(cell.bbox))]
                     if (len(inside) > 1 and any(damaged(g.text) for g in inside)
-                            and not any(re.search("[가-힣]", g.text) for g in inside)
+                            and not has_korean(inside)
                             and not resolved_cell(inside)):
                         recognize(inside, collect=True)
     flush()
 
-    regions = []
-    for item in items:
+    regions, embedded_formulas = [], set()
+    for item in sorted(items, key=lambda item: item.label.value == "formula"):
+        if item.self_ref in embedded_formulas:
+            continue
         if len({p.page_no for p in item.prov}) != 1:
             errors.add("AMBIGUOUS_PAGE")
             continue
         box = rect(item.prov[0].bbox)
         contained = [g for g in glyphs if g.text.strip() and g.inside(box)]
         if not contained:
-            errors.add("UNANCHORED_STRUCTURE")
+            flag_region(item, box, "UNANCHORED_STRUCTURE")
             continue
         if item.label.value == "formula":
             review.add("CHECK_FORMULA_STRUCTURE")
-            value = recognize(contained, allow_linear=False)
-            if not value or any(re.search("[가-힣]", g.text) for g in contained):
-                errors.add("INCOMPLETE_FORMULA")
+            value = formula_text(item, contained)
+            if not value:
                 continue
-            units = re.findall(r"(?<![A-Za-z])(?:mm|MPa|kPa|kN)(?![A-Za-z])",
-                               "".join(g.text for g in contained))
-            if any(unit not in re.sub(r"\s+", "", value) for unit in units):
-                errors.add("FORMULA_UNIT_LOSS")
-            parts = [r"\[" + value + r"\]"]
+            parts = [value]
             label = heading
         else:
             review.add("CHECK_TABLE_CELLS_AND_UNITS")
-            if region := ruled_table(item, box):
+            if region := ruled_regions.get(item.self_ref):
+                if any(r"\frac" in c["text"] for c in region[1]):
+                    review.add("CHECK_FORMULA_STRUCTURE")
                 regions.append(region)
                 continue
             label = item.caption_text(doc).strip() or nearby_caption(box, glyphs, native_cell_text) or heading
@@ -611,7 +1039,7 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
                         if provenance.page_no == number:
                             area = rect(provenance.bbox)
                             line = [g for g in glyphs if g.inside(area)]
-                            captions.append("".join(repair(g) if damaged(g.text) else g.text
+                            captions.append("".join(repair(g, f"{item.self_ref}:caption") if damaged(g.text) else g.text
                                                     for g in join_math_glyphs(line)))
                 label = " ".join(captions).strip() or label
             if ruled and item.data.num_cols >= 6:
@@ -637,10 +1065,15 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
                     if native:
                         cell.text = native
                         continue
-                    if any(re.search("[가-힣]", g.text) for g in selected):
-                        errors.add(f"CHECK_MIXED_TABLE_CELL:{item.self_ref}:r{cell.start_row_offset_idx+1}c{cell.start_col_offset_idx+1}")
+                    scope = f"{item.self_ref}:r{cell.start_row_offset_idx+1}c{cell.start_col_offset_idx+1}"
+                    if has_korean(selected):
+                        code = "CHECK_MIXED_TABLE_CELL"
+                        errors.add(f"{code}:{scope}")
+                        if event:
+                            event("cell_unresolved", scope=scope, code=code,
+                                  bounds=[round(x, 2) for x in rect(cell.bbox)])
                         continue
-                    value = repair(selected[0]) if len(selected) == 1 else recognize(selected)
+                    value = repair(selected[0], scope) if len(selected) == 1 else recognize(selected)
                     if value:
                         cell.text = value if len(selected) == 1 else r"\(" + value + r"\)"
                     else:
@@ -661,39 +1094,32 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
                             or footer[0] != t.bbox[0] or footer[2] != t.bbox[2]):
                         continue
                     end = note_end(item, footer)
-                    chars = [g for g in glyphs if g.inside((*footer[:3], end))]
-                    note = native_cell_text([g for g in chars if g.text.strip()]) or "".join(
-                        repair(g) if damaged(g.text) else g.text for g in join_math_glyphs(chars)).strip()
-                    if re.match(r"^\(\s*비\s*고\s*\)|^Notes?\b", note, re.I):
+                    area = (*footer[:3], end)
+                    chars = [g for g in glyphs if g.inside(area)]
+                    note, owned = note_text(chars, area, item)
+                    if table_note_start(note):
                         notes.append(note)
                         box = (*t.bbox[:3], end)
+                        embedded_formulas.update(owned)
+                        if owned:
+                            review.add("CHECK_FORMULA_STRUCTURE")
                         break
             try:
                 parts = table_chunks(item, doc, heading, caption=label, local_notes=notes)
             except ValueError as exc:
-                errors.add(str(exc))
+                flag_region(item, box, str(exc))
                 continue
             # Validate after recovering physically anchored headers and note rows.
             source_table = "".join(g.text if g.inside(box) else " " for g in glyphs)
             visible = re.findall(r"[가-힣]{2,}", source_table)
             rendered = re.sub(r"\s", "", "".join(parts))
-            if any(word not in rendered for word in visible):
-                errors.add("TABLE_TEXT_LOSS")
+            missing = len({word for word in visible if word not in rendered})
+            if missing:
+                flag_region(item, box, "TABLE_TEXT_LOSS", missing_term_count=missing)
                 errors.add(f"TABLE_TEXT_LOSS:{item.self_ref}")
         regions.append((box, [{"page": number, "heading": label[:200], "text": s} for s in parts]))
     try:
-        # Merge only outside replacements, never across cell/region boundaries.
-        stream = []
-        outside = []
-        for glyph in glyphs:
-            if any(glyph.inside(box) for box, _ in regions):
-                stream.extend(join_math_glyphs(outside))
-                outside.clear()
-                stream.append(glyph)
-            else:
-                outside.append(glyph)
-        stream.extend(join_math_glyphs(outside))
-        blocks = merge_regions(stream, regions, repair, prose)
+        blocks = merge_regions(glyphs, regions, repair, prose)
     except ValueError as exc:
         return prose(source), review, errors | {str(exc)}
     if any(damaged(c["text"] + c["heading"]) for c in blocks):

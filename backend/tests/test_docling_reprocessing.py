@@ -7,7 +7,7 @@ from api.docling_chunks import damaged, pack_table, reviewed_chunks
 from api.errors import ApiError
 from api.store.documents import DocumentStore
 from scripts.reprocess_document import inspect
-from scripts.docling_math import Glyph, join_math_glyphs, merge_regions
+from scripts.docling_math import Glyph, fraction_note, join_math_glyphs, merge_regions, positioned_cell_text
 from scripts.docling_math import linear_math, native_expression
 from scripts.docling_math import RegionReader, native_cell_text, native_dimension_lines
 from scripts.docling_checkpoint import digest, read_page, write_json
@@ -35,6 +35,28 @@ def test_native_cells_preserve_prose_and_require_visible_power_and_radical_bound
               glyph(")", 4, 18, size=6, w=1)]
     assert native_cell_text([glyph("A", 1, 10), *marker]) == r"A \(^{(4)}\)"
     assert not native_cell_text([glyph("A", 1, 10), *marker[:-1]])
+
+
+def test_ruled_note_recovers_parallel_fractions_and_preserves_prose():
+    def glyph(value, x, baseline):
+        return Glyph(value, (x, baseline-5, x+3, baseline), baseline, 10)
+
+    note = [glyph("앞", 0, 5), glyph("X", 0, 24), glyph("=", 4, 24), glyph("+", 22, 24),
+            Glyph("\ue001", (10, 22, 20, 22.4), 27, 10, "―"),
+            Glyph("\ue001", (28, 22, 38, 22.4), 27, 10, "―"),
+            glyph("A", 13, 21), glyph("B", 31, 21), glyph("2", 13, 30), glyph("5", 31, 30),
+            glyph("뒤", 0, 45)]
+    assert fraction_note(note) == "앞\n" + r"\(X=\frac{A}{2}+\frac{B}{5}\)" + "\n뒤"
+    assert not fraction_note([g for g in note if g.text != "2"])
+    assert not fraction_note([*note, glyph("이", 39, 24)])
+
+
+def test_positioned_cell_keeps_mixed_label_and_subscript():
+    glyphs = [Glyph("경", (0, 0, 5, 7), 7, 10), Glyph("도", (5, 0, 10, 7), 7, 10),
+              Glyph("H", (0, 12, 6, 19), 19, 10), Glyph("B", (5, 16, 8, 21), 21, 7),
+              Glyph("W", (8, 16, 11, 21), 21, 7)]
+    assert positioned_cell_text(glyphs) == "경도\n" + r"\(H_{BW}\)"
+    assert not positioned_cell_text([*glyphs[:-1], Glyph("\ue005", (9, 16, 12, 21), 21, 7)])
 
 
 def test_ruled_headers_keep_merged_values_and_notes_attached_to_columns():
@@ -127,6 +149,66 @@ def test_adjacent_private_glyphs_keep_subscript_but_stop_at_new_line():
     assert grouped == [Glyph("\ue001\ue002", (1, 0, 8, 9)), letters[-1]]
 
 
+def test_verified_glyphs_keep_italic_letters_and_multiletter_subscript_without_ocr():
+    base = Glyph("\ue001", (0, 0, 7.5, 6.5), 6.5, 10, "C")
+    italic = Glyph("\ue002", (6, 2, 10, 6.5), 6.5, 10, "r")
+    lower = [Glyph("\ue003", (6, 4, 9, 9), 9, 7, "e"),
+             Glyph("\ue004", (9, 4, 12, 9), 9, 7, "q")]
+    assert join_math_glyphs([base, italic])[0].text == "Cr"
+    assert join_math_glyphs([base, *lower])[0].text == r"\(C_{eq}\)"
+    assert not linear_math([base, Glyph("\ue005", (1, 3, 5, 9), 9, 7, "q")])
+    assert not linear_math([base, lower[0], Glyph("\ue004", (13, 4, 16, 9), 9, 7, "q")])
+
+
+def test_native_numeric_fraction_requires_separate_operands_and_anchored_factor():
+    bar = Glyph("\ue001", (0, 8, 8, 8.4), 10, 10, "―")
+    numerator = Glyph("1", (2, 0, 5, 6), 6, 10)
+    denominator = Glyph("8", (2, 10, 5, 15), 15, 10)
+    factor = Glyph("L", (9, 6, 14, 12), 12, 10)
+    assert native_expression([bar, numerator, denominator, factor]) == r"\frac{1}{8}L"
+    assert not native_expression([bar, numerator, denominator, Glyph("L", (17, 6, 22, 12), 12, 10)])
+    assert not native_expression([bar, numerator, factor])
+
+
+def test_inline_fraction_uses_source_geometry_and_keeps_neighboring_text():
+    bar = Glyph("\ue001", (10, 8, 18, 8.4), 11, 10, "―")
+    denominator = Glyph("\ue002", (12, 10, 15, 15), 15, 10, "3")
+    numerator = Glyph("2", (12, 0, 15, 6), 6, 10)
+    prefix = Glyph("H", (0, 4, 5, 11), 11, 10)
+    suffix = Glyph("D", (20, 4, 25, 11), 11, 10)
+    parts = join_math_glyphs([prefix, bar, denominator, numerator, suffix])
+    assert [p.text for p in parts] == ["H", r"\(\frac{2}{3}\)", "D"]
+    assert any(g.symbol == "―" for g in join_math_glyphs([prefix, bar, denominator, suffix]))
+    interfering = Glyph("7", (12, 5, 15, 12), 12, 10)
+    assert any(g.symbol == "―" for g in join_math_glyphs([bar, numerator, denominator, interfering]))
+
+
+def test_inline_raised_integer_keeps_its_native_base():
+    base = Glyph("s", (0, 3, 4, 9), 9, 10)
+    minus = Glyph("\ue001", (4.3, 4, 6, 4.3), 6, 6, "−")
+    digit = Glyph("\ue002", (6.5, 2, 9, 6), 6, 6, "1")
+    assert join_math_glyphs([base, minus, digit])[0].text == r"\(s^{−1}\)"
+    assert join_math_glyphs([Glyph("s", (-8, 3, -4, 9), 9, 10), minus, digit])[0].text == "s"
+
+
+def test_linear_math_keeps_exponent_on_a_visible_group():
+    lhs, value, rhs = [Glyph(text, (x, 2, x+3, 10), 9, 10)
+                       for x, text in zip((1, 5, 9), "(d)", strict=True)]
+    exponent = Glyph("3", (13, 1, 16, 6), 6, 7)
+    assert linear_math([lhs, value, rhs, exponent]) == "(d)^{3}"
+    assert not linear_math([value, rhs, exponent])
+
+
+def test_numbered_single_column_table_keeps_the_final_checklist_row():
+    boxes = [(0, 10*i, 80, 10*(i+1)) for i in range(4)]
+    table = SimpleNamespace(bbox=(0,0,80,40), cells=boxes,
+                            rows=[SimpleNamespace(cells=[box]) for box in boxes])
+    glyphs = [Glyph(value, (2,box[1]+1,5,box[1]+4))
+              for value,box in zip(("Requirement", "Size", "Temperature", "Safety"), boxes, strict=True)]
+    result = ruled_header_chunks(table, "Table 1", glyphs, lambda group: group[0].text, allow_flat=True)
+    assert result == ["Table 1\n| Requirement |\n| --- |\n| Size |\n| Temperature |\n| Safety |"]
+
+
 def test_table_breaks_between_rows_and_repeats_context():
     rows = [[str(i), "x" * 20] for i in range(8)]
     parts = pack_table("Table 1", ["Condition (mm)", "Value"], rows, limit=110)
@@ -180,7 +262,7 @@ def test_native_math_requires_evidence_for_layout():
     glyphs = [Glyph("\ue000", (0, 0, 4, 7), 6, 10, "P"),
               Glyph("\ue001", (3, 5, 6, 8), 8, 7, "i")]
     assert linear_math(glyphs) == "P_{i}"
-    assert join_math_glyphs(glyphs)[0].text == "P_{i}"
+    assert join_math_glyphs(glyphs)[0].text == r"\(P_{i}\)"
     assert not native_expression([Glyph("√", (0,0,4,5), 4, 10), *glyphs])
     # A bar without validated numerator, denominator and extent stays unresolved.
     assert not native_expression([*glyphs, Glyph("\ue020", (1,1,9,2), 4, 10, "―")])

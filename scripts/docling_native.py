@@ -16,38 +16,93 @@ from api.docling_chunks import damaged
 
 def simple_text_page(page, layer, source):
     """Recognize plain, single-column native prose conservatively."""
+    return prose_rejection(page, layer, source) is None
+
+
+def prose_rejection(page, layer, source, *, allow_margin=True):
+    """Explain why a page needs the structural path."""
     import pypdfium2.raw as raw
 
-    if (page.get_rotation() != 0 or damaged(source) or len(source) < 250
-            or re.search(r"\b(table|fig(?:ure)?|appendix)\b|(?:^|\s)(?:표|그림)\s*\d|[=<>≤≥√∑∫²³]", source, re.I)):
-        return False
+    if page.get_rotation() != 0:
+        return "rotated_page"
+    if damaged(source):
+        return "damaged_text"
+    if len(source) < 250:
+        return "short_text"
+    # A prose reference to a numbered table is common even on pages with no grid.
+    numbered = r"^\s*(?:표|그림)\s*\d" if allow_margin else r"(?:^|\s)(?:표|그림)\s*\d"
+    if re.search(r"\b(table|fig(?:ure)?|appendix)\b|[=<>≤≥√∑∫²³]", source, re.I) or re.search(numbered, source, re.M):
+        return "table_figure_or_math_marker"
+
+    boxes = [layer.get_rect(i) for i in range(layer.count_rects())]
+    width, height = page.get_size()
+    illustrations = set()
+    header_boundary = None
     for obj in page.get_objects(max_depth=1):
         if obj.type != raw.FPDF_PAGEOBJ_TEXT:
-            return False
+            if not allow_margin:
+                return "nontext_object"
+            left, bottom, right, top = obj.get_bounds()
+            rule = (obj.type == raw.FPDF_PAGEOBJ_PATH and bottom >= .90*height
+                    and right-left >= .55*width and 0 < top-bottom <= 5)
+            logo = (obj.type == raw.FPDF_PAGEOBJ_IMAGE and top <= .07*height
+                    and 0 < right-left <= .05*width and 0 < top-bottom <= .018*height)
+            if (not (rule or logo) or obj.type in illustrations
+                    or any(l < right and r > left and b < top and t > bottom for l,b,r,t in boxes)):
+                return "nontext_object"
+            illustrations.add(obj.type)
+            if rule:
+                header_boundary = bottom
+            continue
         matrix = obj.get_matrix()
         if matrix.a <= 0 or matrix.d <= 0 or abs(matrix.b) > .001 * matrix.a:
-            return False
+            return "nonhorizontal_text"
         if re.search(r"(math|eqn|symbol)", obj.get_font().get_base_name(), re.I):
-            return False
-    boxes = [layer.get_rect(i) for i in range(layer.count_rects())]
+            return "math_font"
     lines = []
-    for box in sorted(boxes, key=lambda b: (-(b[1]+b[3])/2, b[0])):
-        if not lines or abs((box[1]+box[3]-lines[-1][0][1]-lines[-1][0][3])/2) > 2:
+    if header_boundary is None:
+        placed = [((b[1]+b[3])/2, b) for b in boxes]
+    else:
+        placed = []
+        x, y = ctypes.c_double(), ctypes.c_double()
+        for index in range(layer.count_chars()):
+            if not layer.get_text_range(index, 1).strip():
+                continue
+            if not raw.FPDFText_GetCharOrigin(layer, index, ctypes.byref(x), ctypes.byref(y)):
+                return "missing_baseline"
+            if .07*height < y.value < header_boundary:
+                placed.append((y.value, layer.get_charbox(index)))
+    previous_y = None
+    for baseline, box in sorted(placed, key=lambda p: (-p[0], p[1][0])):
+        if previous_y is None or previous_y-baseline > 2:
             lines.append([])
+            previous_y = baseline
+        if box[2] <= box[0]:
+            continue
         lines[-1].append(box)
+    lines = [line for line in lines if line]
     if len(lines) < 5:
-        return False
+        return "few_lines"
     for line in lines:
         ordered = sorted(line)
         if any(b[0]-a[2] > 18 for a,b in zip(ordered, ordered[1:])):
-            return False
+            return "column_gap"
     # A common right margin allows indented paragraphs and numbered clauses.
     wide = [(min(b[0] for b in line), max(b[2] for b in line)) for line in lines]
     wide = [(left, right) for left, right in wide if right-left >= page.get_width()*.45]
-    if len(wide) < 5 or len(wide) < .7*len(lines):
-        return False
+    if len(wide) < 5:
+        return "short_or_indented_lines"
+    if header_boundary is not None:
+        # Paragraph ends may stop well before the right margin.
+        edge = max(r for _,r in wide)
+        wide = [(l,r) for l,r in wide if r >= edge-8]
+    minimum_share = .25 if header_boundary is not None else .7
+    if len(wide) < 5 or len(wide) < minimum_share*len(lines):
+        return "short_or_indented_lines"
     lefts, rights = zip(*wide)
-    return max(lefts)-min(lefts) <= page.get_width()*.08 and max(rights)-min(rights) <= 8
+    if max(lefts)-min(lefts) > width*.08 or max(rights)-min(rights) > 8:
+        return "uneven_margins"
+    return None
 
 
 class NativeFonts:
