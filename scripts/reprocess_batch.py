@@ -92,15 +92,18 @@ def run(args):
                     del pdf
                 else:
                     approval = entry.get("approve")
+                    decisions = entry.get("page_decisions")
                     extraction_status = status_path.with_name("extract.json")
                     if phase in {"review", "apply"} and extraction_status.exists():
-                        if json.loads(extraction_status.read_bytes())["status"] != "extracted":
+                        allowed = {"extracted", "needs_review"} if decisions is not None else {"extracted"}
+                        if json.loads(extraction_status.read_bytes())["status"] not in allowed:
                             raise ValueError("EXTRACTION_NOT_READY")
                     if phase == "apply" and not approval:
                         status["status"] = "awaiting_approval"
                     else:
                         options = argparse.Namespace(work_dir=work, document_id=doc_id, username=args.username,
-                                                     export=phase=="export", apply=phase=="apply", approve=approval)
+                                                     export=phase=="export", apply=phase=="apply", approve=approval,
+                                                     page_decisions=decisions)
                         result = process_document(options, password, reuse_export=True)
                         status["result"] = result
                         status["status"] = "needs_review" if result.get("applicable") is False else "ok"

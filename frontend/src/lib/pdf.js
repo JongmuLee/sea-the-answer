@@ -1,6 +1,18 @@
 // PDF.js is bundled locally: uploaded document bytes never leave this server/browser.
 export const PDF_BYTE_LIMIT = 25 * 1024 * 1024;
 
+export async function pdfUpload(file) {
+  if (!file || file.size > PDF_BYTE_LIMIT) throw Error('25MB 이하의 PDF를 선택해 주세요.');
+  return encodePdf(file.name, new Uint8Array(await file.arrayBuffer()));
+}
+
+function encodePdf(name, bytes) {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 32768)
+    binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
+  return { name, base64: btoa(binary) };
+}
+
 export async function extractPdf(file, progress = () => {}, { includeFile = true } = {}) {
   if (!file || file.size > PDF_BYTE_LIMIT) throw Error('25MB 이하의 PDF를 선택해 주세요.');
   const bytes = new Uint8Array(await file.arrayBuffer());
@@ -46,16 +58,10 @@ export async function extractPdf(file, progress = () => {}, { includeFile = true
         '추출할 텍스트가 없습니다. 스캔 PDF는 OCR 처리 후 등록하거나 페이지별 본문을 입력해 주세요.',
       );
     if (!includeFile) return { sections, emptyPages };
-    let binary = '';
-    for (let i = 0; i < bytes.length; i += 32768)
-      binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
     return {
       sections,
       emptyPages,
-      file: {
-        name: file.name,
-        base64: btoa(binary),
-      },
+      file: encodePdf(file.name, bytes),
     };
   } finally {
     if (pdf) await pdf.destroy();

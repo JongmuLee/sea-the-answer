@@ -25,7 +25,7 @@ function Input({ label, value, onChange, ...props }) {
   </label>;
 }
 
-export default function BulkPdfRegistration({ save, exists, refresh, isOpen }) {
+export default function BulkPdfRegistration({ save, exists, refresh, isOpen, queuePdf = false }) {
   const [rows, setRows] = useState([]);
   const [common, setCommon] = useState({ kind: 'keep', language: 'keep', issuer: '' });
   const [preview, setPreview] = useState(null);
@@ -75,7 +75,7 @@ export default function BulkPdfRegistration({ save, exists, refresh, isOpen }) {
   }
   function register(retry) {
     return run(async () => {
-      await savePdfBatch(rows, { save, exists, updateRow, isOpen }, retry);
+      await savePdfBatch(rows, { save, exists, updateRow, isOpen, queuePdf }, retry);
       try { await refresh(); }
       catch { setNotice('문서 목록을 갱신하지 못했습니다. 문서 화면에서 새로고침해 주세요.'); }
     });
@@ -125,17 +125,19 @@ export default function BulkPdfRegistration({ save, exists, refresh, isOpen }) {
             </div>
           </fieldset>
           {!!errors.length && <p className="inline-error">{errors.join(' ')}</p>}
-          <p role="status"><UiText>{states[row.state]}</UiText> {row.progress} {row.error}</p>
+          <p role="status"><UiText>{queuePdf && row.state === 'saved' ? '추출 접수 완료' : states[row.state]}</UiText> {row.progress} {row.error}</p>
           {row.pageCount != null && <p className="small">본문 추출 {row.pageCount}페이지
             {!!row.emptyPages.length && <> · 텍스트 없는 페이지 {row.emptyPages.join(', ')}</>}</p>}
-          {row.state !== 'saved' && <button type="button" className="btn" disabled={busy} onClick={() => inspect(row)}><UiText>추출 본문 미리보기</UiText></button>}
+          {!queuePdf && row.state !== 'saved' && <button type="button" className="btn" disabled={busy} onClick={() => inspect(row)}><UiText>추출 본문 미리보기</UiText></button>}
           {preview?.id === row.id && <label className="field"><UiText>페이지별 추출 본문</UiText>
             <textarea readOnly rows={8} value={preview.text} /></label>}
         </fieldset>;
       })}
-      <p className="small muted mt"><UiText>저장 완료 후 검색 색인이 별도로 진행됩니다. 처리 중에는 창을 열어 두세요.</UiText></p>
+      <p className="small muted mt"><UiText>{queuePdf
+        ? '접수 완료 후에는 창을 닫아도 됩니다. 문서 목록에서 파일별 추출과 검토 상태를 확인하세요.'
+        : '저장 완료 후 검색 색인이 별도로 진행됩니다. 처리 중에는 창을 열어 두세요.'}</UiText></p>
       <label className="checkline"><input type="checkbox" disabled={busy} checked={confirmed} onChange={e => confirm(e.target.checked)} />
-        <UiText>선택한 파일의 본문·페이지, 버전과 열람 범위를 확인했습니다.</UiText></label>
+        <UiText>{queuePdf ? '선택한 파일의 버전과 열람 범위를 확인했습니다.' : '선택한 파일의 본문·페이지, 버전과 열람 범위를 확인했습니다.'}</UiText></label>
       <div className="actions mt">
         <button type="button" className="btn primary" disabled={busy || !confirmed || !pending} onClick={() => register(false)}><UiText>선택 파일 저장</UiText> ({pending})</button>
         {rows.some(row => row.state === 'failed') && <button type="button" className="btn" disabled={busy || !confirmed || !failed} onClick={() => register(true)}><UiText>실패 파일 재시도</UiText> ({failed})</button>}

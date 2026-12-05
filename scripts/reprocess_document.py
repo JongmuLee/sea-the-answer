@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend" if (ROOT / "backend/api").is_dir() else ROOT))
-from api.docling_chunks import damaged
+from api.docling_review import select_chunks, validate_result
 from api.errors import ApiError, require
 from api.passwords import verify_password
 from api.store import Workspace
@@ -42,26 +42,9 @@ def snapshot(store, username, password, document_id, *, lock=False):
 
 
 def inspect(ticket, result):
-    require(result["pdf_sha256"] == ticket["pdf_sha256"], "원본 PDF 해시가 다릅니다.")
-    require(type(result["page_count"]) is int and 1 <= result["page_count"] <= 1000
-            and result["pages"] == list(range(1, result["page_count"]+1)),
-            "부분 추출 결과로 문서 전체를 교체할 수 없습니다.")
-    require(result["pipeline"].startswith(("docling-structure-v1/", "docling-structure-v2/", "docling-structure-v3/",
-                                            "docling-structure-v4/", "docling-structure-v5/", "docling-structure-v6/",
-                                            "docling-structure-v7/", "docling-structure-v8/",
-                                            "docling-structure-v9.1/")),
-            "지원하지 않는 전처리 버전입니다.")
+    validate_result(result, ticket["pdf_sha256"])
     chunks = result["chunks"]
-    pages = set(result["pages"])
-    require(chunks and sum(len(c["text"]) for c in chunks) <= 2_000_000, "추출 본문 길이를 확인해 주세요.")
-    for chunk in chunks:
-        require(type(chunk["page"]) is int and chunk["page"] in pages
-                and 0 < len(chunk["heading"].strip()) <= 200 and 0 < len(chunk["text"].strip()) <= 20000
-                and not damaged(chunk["text"] + chunk["heading"]), "청크의 페이지·길이·문자를 확인해 주세요.")
-    require(not result["errors"], "추출 오류 페이지를 원본과 대조해 주세요.")
-    covered = {c["page"] for c in chunks}
-    require(all("NO_SEARCHABLE_TEXT" in result["review"].get(str(p), []) for p in pages-covered),
-            "진단 없이 빠진 페이지가 있습니다.")
+    select_chunks(result, [], "full")
     # Identical source and policy retain the same revision even if inference
     # varies slightly on another device. Review binds to the exact output.
     key = digest([result["pipeline"], ticket["pdf_sha256"], result["force_ocr"], result["review_sha256"]])
@@ -77,9 +60,11 @@ def main(argv=None):
     parser.add_argument("--export", action="store_true", help="Export source.pdf and snapshot.json only")
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--approve", help="Digest of the reviewed dry-run")
+    parser.add_argument("--page-decisions", type=Path, help="JSON map of page to new, keep or exclude for partial approval")
     args = parser.parse_args(argv)
     if args.export and args.apply or bool(args.approve) != args.apply:
         parser.error("--apply requires --approve and a completed export")
+    args.page_decisions = json.loads(args.page_decisions.read_text(encoding="utf-8-sig")) if args.page_decisions else None
     return process_document(args, getpass("Admin password: "))
 
 
@@ -110,11 +95,21 @@ def process_document(args, password, *, reuse_export=False):
         result = json.loads((work / "extraction.json").read_text(encoding="utf-8"))
         require(ticket["logical_id"] == args.document_id and current["pdf_sha256"] == ticket["pdf_sha256"],
                 "문서 ID 또는 원본이 변경되었습니다.", "VERSION_CONFLICT", 409)
-        if not args.apply and result["errors"]:
+        decisions = getattr(args, "page_decisions", None)
+        if not args.apply and result["errors"] and decisions is None:
             return {"dry_run": True, "applicable": False, "errors": result["errors"], "review": result["review"]}
-        key, approval = inspect(ticket, result)
+        chunks = result["chunks"]
+        if decisions is None:
+            key, approval = inspect(ticket, result)
+        else:
+            validate_result(result, ticket["pdf_sha256"])
+            existing = store.all("""SELECT c.heading,c.text,p.page FROM chunks c JOIN chunk_pages p ON p.id=c.id
+                                    WHERE c.document_id=%s ORDER BY c.position""", (row["id"],))
+            chunks, decisions = select_chunks(result, existing, "partial", decisions)
+            key = digest([result["pipeline"], ticket["pdf_sha256"], chunks, decisions])
+            approval = digest([ticket, key, result["review"], result["errors"]])
         raw = {k: row[k] for k in ("title", "kind", "reference", "version", "language", "url")}
-        raw.update(id=row["logical_id"], reviewedAt=stamp(row["reviewed_at"]), sections=result["chunks"])
+        raw.update(id=row["logical_id"], reviewedAt=stamp(row["reviewed_at"]), sections=chunks)
         target_hash = store._document_hash(raw, reprocessing_key=key)
         if args.apply:
             require(args.approve == approval, "검토한 추출 결과의 해시가 다릅니다.")
@@ -122,12 +117,14 @@ def process_document(args, password, *, reuse_export=False):
             return {"id": row["id"], "status": "unchanged"}
         require(current == ticket, "검토 중 문서가 변경되었습니다. 다시 내보내 주세요.", "VERSION_CONFLICT", 409)
         if not args.apply:
-            return {"dry_run": True, "chunks": len(result["chunks"]), "review": result["review"],
+            return {"dry_run": True, "chunks": len(chunks), "review": result["review"],
+                    **({"pages": decisions, "errors": result["errors"]} if decisions is not None else {}),
                     "approve": approval, "seconds": result["seconds"], "peak_cuda_mib": result["peak_cuda_mib"]}
         saved = store.save_document({"document": raw, "meta": meta, "expectedId": ticket["revision"],
                                      "expectedMetaRevision": ticket["meta_revision"]}, reprocessing_key=key)
         store.audit(actor, "change", "문서 PDF 재처리", saved["id"],
-                    {"previous": ticket["revision"], "pipeline": result["pipeline"], "review": approval})
+                    {"previous": ticket["revision"], "pipeline": result["pipeline"], "review": approval,
+                     **({"pages": decisions} if decisions is not None else {})})
         return {**saved, "indexing": "queued"}
 
 

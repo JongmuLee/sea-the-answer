@@ -1,5 +1,7 @@
 # 해답 문서 안내
 
+- [PDF 등록·재처리 작업](specs/docling-registration.md) · [구현 및 검증 계획](plans/2026-12-05-docling-registration.md)
+
 - [원본 PDF 재처리](plans/2026-12-01-docling-reprocessing.md) · [추출기 격리 결정](adr/0025-offline-pdf-reprocessing.md)
 
 - [관리자 PDF 일괄 등록](plans/2026-11-18-bulk-pdf-registration.md)

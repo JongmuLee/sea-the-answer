@@ -1,5 +1,5 @@
 import { uuid } from './id.js';
-import { extractPdf, PDF_BYTE_LIMIT, sectionsToText } from './pdf.js';
+import { extractPdf, PDF_BYTE_LIMIT, pdfUpload, sectionsToText } from './pdf.js';
 import { documentSavePayload } from './document-save.js';
 
 export function newPdfRow(file) {
@@ -42,7 +42,7 @@ function unknownOutcome(error) {
 }
 
 // File objects remain in the list. Extracted source and Base64 live only for this call.
-export async function savePdfRow(row, { save, exists, update, extract = extractPdf }) {
+export async function savePdfRow(row, { save, exists, update, extract = extractPdf, queuePdf = false }) {
   async function reconcile() {
     update({ uncertain: true, progress: '저장 여부 확인 중' });
     try {
@@ -52,12 +52,14 @@ export async function savePdfRow(row, { save, exists, update, extract = extractP
     }
   }
   if (row.uncertain && await reconcile()) return;
-  const data = await extract(row.file, progress => update({ progress }));
-  update({ emptyPages: data.emptyPages, pageCount: data.sections.length, progress: '저장 중' });
-  const payload = documentSavePayload({ ...row, text: sectionsToText(data.sections) }, {
-    id: row.id, file: data.file, today: row.reviewedAt,
+  const data = queuePdf ? { file: await pdfUpload(row.file) } : await extract(row.file, progress => update({ progress }));
+  if (data.sections) update({ emptyPages: data.emptyPages, pageCount: data.sections.length });
+  update({ progress: queuePdf ? 'PDF 접수 중' : '저장 중' });
+  const values = queuePdf ? row : { ...row, text: sectionsToText(data.sections) };
+  const payload = documentSavePayload(values, {
+    id: row.id, file: data.file, today: row.reviewedAt, deferPdf: queuePdf,
   });
-  if (payload.document.sections.length > 1500) throw Error('문서 절이 1,500개를 넘습니다. PDF를 나누어 주세요.');
+  if (!queuePdf && payload.document.sections.length > 1500) throw Error('문서 절이 1,500개를 넘습니다. PDF를 나누어 주세요.');
   try {
     await save(payload);
   } catch (error) {
@@ -74,7 +76,7 @@ export async function savePdfBatch(rows, { updateRow, isOpen, ...services }, ret
     if (!isOpen()) break;
     if (!row.selected || row.state !== (retry ? 'failed' : 'pending') || rowErrors(row).length) continue;
     const update = patch => updateRow(row.id, patch);
-    update({ state: 'processing', progress: 'PDF 추출 중', error: '' });
+    update({ state: 'processing', progress: services.queuePdf ? 'PDF 접수 중' : 'PDF 추출 중', error: '' });
     try {
       await savePdfRow(row, { ...services, update });
       update({ state: 'saved', uncertain: false, progress: '', selected: false });

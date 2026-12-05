@@ -90,6 +90,7 @@ services:
       HAEDAP_CHROMA_HOST: chroma
       HAEDAP_CHROMA_PORT: "8000"
       HAEDAP_OPENSEARCH_URL: http://opensearch:9200
+      HAEDAP_DOCLING_ENABLED: "1"
       HF_HUB_DISABLE_TELEMETRY: "1"
       HAEDAP_IMPORT_DIR: /data/imports
     volumes:
@@ -113,6 +114,18 @@ services:
     healthcheck: { disable: true }
     networks: [default, lexical]
     stop_grace_period: 60s
+    restart: unless-stopped
+
+  docling-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.docling
+      additional_contexts:
+        extraction_scripts: ./scripts
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-haedap}:${POSTGRES_PASSWORD:-haedap-local}@db:5432/${POSTGRES_DB:-haedap}
+    depends_on:
+      migrate: { condition: service_completed_successfully }
     restart: unless-stopped
 
   # Trusted local development only: no public port, dedicated internal network.

@@ -5,6 +5,7 @@ from __future__ import annotations
 from .. import config
 from tools import registry
 from ..web import security
+from .document_extractions import enabled
 
 
 def health(ctx):
@@ -13,7 +14,7 @@ def health(ctx):
             "csrfToken": security.csrf_token, "user": user, "setupRequired": False,
             "documents": len(ctx.db.allowed_document_ids(user)) if user["role"] != "guest" and not user.get("must_change_password") else 0,
             "version": config.VERSION, "authenticated": user["role"] in ("admin", "operator", "viewer"),
-            "publicAccess": False,"askTimeoutMs":config.ask_timeout_ms()}
+            "publicAccess": False,"askTimeoutMs":config.ask_timeout_ms(), "pdfExtraction": enabled()}
 
 
 def tools(_ctx):

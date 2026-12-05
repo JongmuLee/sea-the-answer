@@ -98,6 +98,8 @@ erDiagram
 
 ### `document_meta` / `document_files`
 
+`document_extractions`는 신규 원본 접수와 기존 PDF의 재처리 작업을 보관한다. 작업 ID, 논리 문서 ID, 상태, 갱신 버전, 실행 토큰, 스냅샷·결정 JSON, 승인 대기 원본, 추출 결과를 저장한다. 신규 원본은 승인 후 `document_files`로 옮겨지고 작업에서는 승인된 개정의 원본을 조회한다. 정상 청크만 기존 개정·색인 경로에 기록한다. 복구 시 기존 버전 2 백업의 작업 목록은 선택적이며, 추출 중이던 작업은 대기 상태로 복구한다.
+
 | 테이블 | 내용 |
 |---|---|
 | `document_meta(id, body)` | 개정본별 메타 JSON: `{scope, status, issuer, issuedAt, revisedAt, applicability, revision}` |

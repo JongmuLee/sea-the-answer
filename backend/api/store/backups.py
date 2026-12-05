@@ -95,7 +95,7 @@ class BackupStore:
         # One repeatable-read snapshot keeps all tables at the same point in time.
         with psycopg.connect(self.dsn, row_factory=dict_row, connect_timeout=5) as snapshot_db:
             snapshot_db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            for table in BACKUP_TABLES:
+            for table in (*BACKUP_TABLES, "document_extractions"):
                 rows = snapshot_db.execute(f"SELECT * FROM {table}").fetchall()
                 tables[table] = [{key: stamp(value) for key, value in row.items()} for row in rows]
         payload = {"format": "haedap-workspace", "version": 2, "createdAt": utc_now(),
@@ -142,6 +142,7 @@ class BackupStore:
                 "백업에 필수 데이터가 없습니다.")
         require(any(user.get("role") == "admin" and user.get("active") for user in tables["users"]),
                 "활성 관리자 계정이 없습니다.")
+        require(isinstance(tables.get("document_extractions", []), list), "PDF 작업 백업 형식을 확인해 주세요.")
         return payload
 
     def import_backup(self, user: dict, directory: Path, snapshot: dict) -> dict:
@@ -163,15 +164,24 @@ class BackupStore:
         data = self.validate_backup(snapshot)
         safety = self.create_backup(user, directory, "복구 직전 자동 보관")
         maritime_links = self._maritime_links_before_restore()
+        tables = data["tables"]
+        self.run("DELETE FROM document_extractions")
         for table in reversed(BACKUP_TABLES):
             self.run(f"DELETE FROM {table}")
         for table in BACKUP_TABLES:
-            for row in data["tables"][table]:
+            for row in tables[table]:
                 columns = list(row)
                 placeholders = ",".join("%s" for _ in columns)
                 values = [Jsonb(row[key]) if key in ("body", "sources", "input", "output", "response", "detail", "payload") and isinstance(row[key], (dict, list))
                           else bool(row[key]) if key == "active" else row[key] for key in columns]
                 self.run(f"INSERT INTO {table}({','.join(columns)}) VALUES({placeholders})", tuple(values))
+        for row in tables.get("document_extractions", []):
+            state = "queued" if row["state"] == "extracting" else row["state"]
+            self.run("""INSERT INTO document_extractions(id,logical_id,state,version,body,file,result,updated_at)
+                        VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
+                     (row["id"], row["logical_id"], state, row["version"], Jsonb(row["body"]),
+                      Jsonb(row["file"]) if row.get("file") else None,
+                      Jsonb(row["result"]) if row.get("result") else None, row["updated_at"]))
         detail = {"safetyBackup": safety["id"]}
         warnings = []
         if maritime_links is not None:

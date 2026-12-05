@@ -15,9 +15,10 @@ import QuestionWorkflow from '../components/question-workflow';
 import DatasetStatus from '../components/dataset-status';
 import VesselList from '../components/vessel-list';
 import {generationFailureMessage} from '../lib/generation-failure';
+import { ExtractionJobs } from '../components/document-extractions';
 export function createMainViews(model, views) {
   const noop = () => {};
-  const { state, canWrite, isAdmin } = model;
+  const { api, state, canWrite, isAdmin } = model;
   const { esc, I, btn, badge, n, options, head, notice, empty, docKind, safeUrl } = helpers;
   const { operationsPage } = views;
   const { reportsPage, editorPage } = views;
@@ -404,9 +405,11 @@ export function createMainViews(model, views) {
           <>
             {btn('새로고침', 'refreshDocuments', '', 'refresh')}
             {isAdmin() && btn('문서 일괄 등록', 'bulkDocuments', 'primary', 'plus')}
+            {isAdmin() && state.health?.pdfExtraction && btn('기존 PDF 일괄 재처리', 'reprocessBatch')}
             <UiText>{isAdmin() ? btn('문서 등록', 'newDocument', 'primary', 'plus') : ''}</UiText>
           </>,
         )}
+        {isAdmin() && previewRole === 'admin' && state.health?.pdfExtraction && <ExtractionJobs api={api} />}
         {
           <>
             <form className={'controls'} id={'docSearch'}>
@@ -539,6 +542,8 @@ export function createMainViews(model, views) {
                 {btn('개정·정보 수정', 'editDocument', '', 'edit', {
                   'data-id': d.id,
                 })}
+                {d.currentRevision && d.hasPdf && state.health?.pdfExtraction &&
+                  btn('PDF 재처리', 'reprocessDocument', '', '', { 'data-id': d.id })}
                 <UiText>{d.active
                   ? btn('삭제', 'deleteDocument', 'danger-outline', '', {
                       'data-id': d.id,
@@ -550,6 +555,7 @@ export function createMainViews(model, views) {
             )}
           </>,
         )}
+        {isAdmin() && state.health?.pdfExtraction && <ExtractionJobs api={api} logicalId={d.logical_id} />}
         {
           <>
             <UiText>{!d.active

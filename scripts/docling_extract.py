@@ -177,7 +177,7 @@ def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_
     chunks, reviews, failures = [], {}, {}
     policy = pipeline_version()
     def checkpoint_path(number):
-        return checkpoint / digest([source_hash, policy, number, number in ocr, device, batch_size,
+        return checkpoint / digest([source_hash, policy, "table-warning", number, number in ocr, device, batch_size,
                                     page_batch_size, accurate_tables])
 
     pending = set(selected) - simple - ocr - edits.keys()

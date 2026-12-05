@@ -823,7 +823,9 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
     if verified_grids is not None and not any(item.label.value == "table" for item in items):
         raise UnverifiedRuledTables()
     if not items and not damaged(source):
-        return prose(source), {"CHECK_NATIVE_READING_ORDER"}, errors
+        if re.search(r"^\s*(?:표|table)\s*\d", source, re.I | re.M):
+            review.add("CHECK_UNRECOVERED_TABLE_STRUCTURE")
+        return prose(source), review | {"CHECK_NATIVE_READING_ORDER"}, errors
 
     height = page.get_height()
     glyphs = positioned_glyphs(page, fonts) if verified_grids is None else verified_grids[0]

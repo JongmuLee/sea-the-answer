@@ -77,7 +77,9 @@ flowchart LR
 
 현재 실행 코드는 `backend/api/main.py`(FastAPI)와 `backend/api/store/`(PostgreSQL·업무 로직)이다. 전처리 모듈은 `api/` 패키지 안에 두어 backend 단독 실행과 Docker 운영 이미지에서 같은 경로로 사용한다.
 
-문서 등록: `frontend/src/lib/pdf.js`가 브라우저에서 페이지별 텍스트를 추출 → `controller.jsx`에서 사용자가 검토한 본문을 sections로 변환 → `POST /api/changes` (`document.save`) → `api/store/documents.py`의 `DocumentStore.save_document` → `api/rag_preprocessing.py` → 기존 `documents`, `chunks`, `chunk_pages`, `document_files` 저장. 원본 PDF는 기존과 같이 base64로 보존하며 외부 추출 서비스에 보내지 않는다.
+기본 Compose의 PDF 등록과 원본 재처리는 관리자 추출 작업 API에서 접수한다. 별도 CPU 작업자가 PostgreSQL 큐를 가져와 기존 Docling 추출기를 실행한다. 검토 승인 트랜잭션에서 원본 해시와 현재 개정을 확인하고, 신뢰한 청크를 `DocumentStore.save_document`의 개정 경로에 넘긴다. 원본 PDF는 PostgreSQL에 저장하며 외부 추출 서비스에 보내지 않는다. [추출 작업 계약](specs/docling-registration.md)
+
+수동 본문 등록과 별도 작업자가 없는 구성은 `POST /api/changes`의 `document.save`로 원문을 전달한다. 이 경로에서는 `api/rag_preprocessing.py`가 페이지별 원문을 청크로 나눈다.
 
 관리자 재처리는 저장된 원본을 격리된 로컬 Docling 프로세스에서 읽는다. 페이지 검토를 통과한 청크를 같은 저장 트랜잭션에 전달한다. [원본 재처리 운영 절차](user-guide.md#원본-pdf-한-건-재처리)
 

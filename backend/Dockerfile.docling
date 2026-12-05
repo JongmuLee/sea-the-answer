@@ -1,0 +1,21 @@
+# syntax=docker/dockerfile:1
+FROM python:3.12-slim AS dependencies
+COPY --from=ghcr.io/astral-sh/uv:0.8 /uv /bin/uv
+ENV PATH=/opt/docling/bin:$PATH PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+COPY docling-requirements.txt /tmp/docling-requirements.txt
+RUN uv venv /opt/docling && uv pip install --python /opt/docling/bin/python --torch-backend=cpu \
+    -r /tmp/docling-requirements.txt 'psycopg[binary]>=3.2,<4'
+
+FROM dependencies AS models
+RUN docling-tools models download layout tableformer code_formula --output-dir /opt/models/docling && \
+    python -c "import easyocr; easyocr.Reader(['ko','en'], gpu=False, model_storage_directory='/opt/models/docling/EasyOcr')"
+
+FROM dependencies AS worker
+WORKDIR /app
+COPY --from=models /opt/models /opt/models
+COPY api /app/backend/api
+COPY --from=extraction_scripts /docling* /app/scripts/
+RUN useradd --create-home --uid 10001 docling
+ENV HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HAEDAP_DOCLING_MODELS=/opt/models/docling HOME=/home/docling
+USER docling
+CMD ["python", "scripts/docling_queue.py"]

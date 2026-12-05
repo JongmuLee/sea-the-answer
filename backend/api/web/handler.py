@@ -16,7 +16,8 @@ from .concurrency import database_request_lock, release_request, reserve_request
 router = APIRouter()
 
 MB = 1024 * 1024
-BODY_LIMITS = {"backups/import": 100 * MB, "changes": 38 * MB}
+BODY_LIMITS = {"backups/import": 100 * MB, "changes": 38 * MB, "document-extractions": 38 * MB,
+               "document-extractions/correct": 12 * MB}
 DEFAULT_BODY_LIMIT = 1 * MB
 
 

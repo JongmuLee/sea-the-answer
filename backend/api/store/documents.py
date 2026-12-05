@@ -122,8 +122,8 @@ class DocumentStore:
         if current and "expectedMetaRevision" in payload:
             require(self.document_meta(current["id"]).get("revision") == payload["expectedMetaRevision"],
                     "문서 정보가 변경되었습니다.", "VERSION_CONFLICT", 409)
-        # Only the offline operator calls this keyword argument. HTTP payload
-        # fields cannot select a hash namespace or bypass prose preprocessing.
+        # Only trusted extraction workflows supply this keyword after validation.
+        # Uploaded payload fields cannot select the hash namespace.
         digest = self._document_hash(raw, reprocessing_key=reprocessing_key)
         revision_id = logical_id + "-" + digest[:16]
         unchanged = bool(current and current["hash"] == digest)

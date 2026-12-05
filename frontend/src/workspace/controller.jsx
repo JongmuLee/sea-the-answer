@@ -7,7 +7,7 @@ import { createModel } from '../lib/model';
 import { createApiClient } from '../lib/api';
 import { createViews } from '../views';
 import { btn, badge, notice, empty, dateText, n, download, options } from '../components/common';
-import { extractPdf } from '../lib/pdf';
+import { extractPdf, pdfUpload, PDF_BYTE_LIMIT } from '../lib/pdf';
 import { documentSavePayload } from '../lib/document-save';
 import { toCsv } from '../lib/csv';
 import { uuid } from '../lib/id';
@@ -15,10 +15,11 @@ import {ReportChooser, ReportPaper} from '../components/report-builder';
 import {forms, label, makeBody, formText, suggestedRecords} from '../lib/report-forms';
 import OperationImport from '../components/operation-import';
 import BulkPdfRegistration from '../components/bulk-pdf-registration';
+import { extractionPath, ExtractionReview, ReprocessBatch } from '../components/document-extractions';
 import {UI_LANGUAGE_KEY} from '../lib/ui-language';
 export function createWorkspace() {
-  const model = createModel(),
-    api = createApiClient(),
+  const api = createApiClient(),
+    model = { ...createModel(), api },
     views = createViews(model);
   const {
     state,
@@ -907,21 +908,48 @@ export function createWorkspace() {
     if (editing && !editing.currentRevision)
       throw Error('현재 개정본을 열어 수정해 주세요. 이전 개정본은 열람용으로 보존합니다.');
     uploadedPdf = null;
+    pdfIntakeId = 'doc-' + uuid();
     uploadBusy = false;
     uploadError = '';
-    openModal(editing ? '문서 개정·정보 수정' : '문서 등록', documentForm(editing, api.documentAccessImpact));
+    openModal(editing ? '문서 개정·정보 수정' : '문서 등록',
+      documentForm(editing, api.documentAccessImpact, state.health?.pdfExtraction));
+  }
+  let pdfIntakeId;
+  function reviewExtraction(id) {
+    requireAdmin();
+    const owner = state.user.id;
+    openModal('PDF 추출 검토', <ExtractionReview id={id} api={api} onApplied={async () => {
+      const result = await api.documents();
+      if (state.user?.id === owner) { state.docs = result.documents; render(); }
+    }} />);
+  }
+  function reprocessBatch() {
+    requireAdmin();
+    openModal('기존 PDF 일괄 재처리', <ReprocessBatch documents={state.docs} api={api} onOpen={reviewExtraction} />);
+  }
+  async function reprocessDocument(revision) {
+    requireAdmin();
+    const { job } = await api.request(extractionPath, { id: 'extract-' + uuid(), revision });
+    reviewExtraction(job.id);
   }
   function bulkDocuments() {
     requireAdmin();
     const owner = state.user.id;
     const isOpen = () => !disposed && generation === modalGeneration && state.user?.id === owner && isAdmin();
-    openModal('PDF 일괄 등록', <BulkPdfRegistration
+    const queuePdf = state.health?.pdfExtraction === true;
+    openModal('PDF 일괄 등록', <BulkPdfRegistration queuePdf={queuePdf}
       isOpen={isOpen}
       save={payload => {
         if (!isOpen()) throw Error('등록 창을 다시 열어 주세요.');
-        return api.change('document.save', payload);
+        return queuePdf
+          ? api.request(extractionPath, { id: payload.document.id, document: payload.document, meta: payload.meta, file: payload.file })
+          : api.change('document.save', payload);
       }}
       exists={async id => {
+        if (queuePdf) {
+          try { await api.request(extractionPath + '/' + encodeURIComponent(id)); return true; }
+          catch (error) { if (error.status === 404) return false; throw error; }
+        }
         const result = await api.documents();
         return result.documents.some(doc => doc.logical_id === id);
       }}
@@ -934,6 +962,18 @@ export function createWorkspace() {
     const generation = modalGeneration;
   }
   async function onPdf(file) {
+    if (state.health?.pdfExtraction) {
+      const input = $('#f-text');
+      uploadedPdf = file || null;
+      uploadError = file && file.size > PDF_BYTE_LIMIT ? '25MB 이하의 PDF를 선택해 주세요.' : '';
+      input.value = '';
+      input.required = !file;
+      input.disabled = !!file;
+      $('#documentForm [name=checked]').checked = false;
+      if (file && !$('#f-title').value) $('#f-title').value = file.name.replace(/\.pdf$/i, '');
+      $('#pdfProgress').textContent = uploadError || (file ? '저장하면 서버에서 추출합니다.' : '');
+      return;
+    }
     if (!file) {
       uploadedPdf = null;
       uploadError = '';
@@ -988,6 +1028,17 @@ export function createWorkspace() {
     if (uploadBusy) throw Error('PDF 텍스트 추출이 끝난 뒤 저장해 주세요.');
     if (v.documentMode !== 'metadata' && uploadError)
       throw Error('PDF를 다시 선택하거나 선택을 해제한 뒤 본문을 입력해 주세요. ' + uploadError);
+    if (state.health?.pdfExtraction && uploadedPdf && v.documentMode !== 'metadata') {
+      const generation = modalGeneration;
+      const file = await pdfUpload(uploadedPdf);
+      if (generation !== modalGeneration) return;
+      const payload = documentSavePayload(v, { existing: editing, id: pdfIntakeId, file, deferPdf: true });
+      const { job } = await api.request(extractionPath, {
+        id: pdfIntakeId, revision: editing?.id, document: payload.document, meta: payload.meta, file,
+      });
+      if (generation === modalGeneration) reviewExtraction(job.id);
+      return;
+    }
     const payload = documentSavePayload(v, {
       existing: editing,
       id: editing?.logical_id || 'doc-' + uuid(),
@@ -1489,6 +1540,9 @@ export function createWorkspace() {
     },
     newDocument: () => editDocument(),
     bulkDocuments,
+    reviewExtraction,
+    reprocessBatch,
+    reprocessDocument,
     editDocument,
     deleteDocument,
     newShip: () => editShip(),

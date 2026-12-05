@@ -61,7 +61,7 @@ export function createForms(model, views) {
       </form>
     );
   }
-  function documentForm(d, loadImpact) {
+  function documentForm(d, loadImpact, queuePdf) {
     const m = d?.meta || {};
     return form(
       'documentForm',
@@ -94,7 +94,7 @@ export function createForms(model, views) {
           style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}
         >
           <p className={'small muted mb'}>
-            <UiText>{d
+            <UiText>{queuePdf ? 'PDF를 선택해 저장하면 서버에서 추출합니다. 원문을 직접 입력해 저장할 수도 있습니다.' : d
               ? 'PDF를 다시 선택하거나 원문 전체를 입력하세요. 추출 결과와 페이지를 확인한 뒤 저장하세요.'
               : 'PDF를 선택하면 페이지별 본문을 읽습니다. 추출 결과와 적용 조건을 확인한 뒤 등록하세요.'}</UiText>
           </p>
@@ -172,7 +172,7 @@ export function createForms(model, views) {
         })}
         <label className={'checkline mt'}>
           <input name={'checked'} type={'checkbox'} required onChange={noop} />
-          <UiText>{d
+          <UiText>{queuePdf ? ' 문서 정보와 열람 범위를 확인했습니다.' : d
             ? ' 변경할 문서 정보와 개정 시 원문·페이지를 확인했습니다.'
             : ' 추출 본문·페이지와 적용 버전을 확인했습니다.'}</UiText>
         </label>

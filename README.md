@@ -84,6 +84,8 @@ sea-the-answer/
 
 3. 브라우저에서 <http://localhost:5173>을 열어 설정한 개인 계정으로 로그인하고 비밀번호를 변경합니다. 관리 화면에서 선원 계정을 발급하세요. 최초 설정 후 `.env`의 `HAEDAP_BOOTSTRAP_PASSWORD`를 비우고 backend를 재생성합니다. 이미 저장된 비밀번호는 바뀌지 않습니다.
 
+기본 Compose의 `docling-worker`는 PDF를 CPU에서 비동기로 추출합니다. 첫 빌드에서 Docling 레이아웃·표·수식과 한영 OCR 모델을 준비합니다. 관리자는 문서 목록과 상세에서 작업을 열어 원본과 페이지별 결과를 검토하고 색인을 승인할 수 있습니다. [PDF 등록 및 기존 원본 재처리](docs/user-guide.md#문서-등록)
+
 | 하려는 일 | 명령 |
 |---|---|
 | 상태 확인 (세 서비스가 `healthy`인지) | `docker compose ps` |
