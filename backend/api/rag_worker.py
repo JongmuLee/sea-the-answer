@@ -70,12 +70,18 @@ def main(argv=None):
             return 0
         while not stopped.is_set():
             try:
+                published = False
+                if not args.once and os.getenv("HAEDAP_DOCLING_ENABLED") == "1":
+                    from .docling_publication import process_one as process_publication
+                    from .store import Workspace
+                    with Workspace(os.getenv("DATABASE_URL", "")) as store:
+                        published = process_publication(store)
                 with Database(os.getenv("DATABASE_URL", "")) as store:
                     worked = process_one(store, batch_size=args.batch_size)
                 if args.once:
                     print(json.dumps({"processed": worked}))
                     return 0
-                if not worked:
+                if not worked and not published:
                     stopped.wait(args.poll_seconds)
             except Exception:
                 print('{"worker_error":"database_or_worker_unavailable"}', flush=True)

@@ -1,5 +1,7 @@
 # plans — 작업 계획
 
+- [PDF 자동 저장과 색인 전환](2026-12-05-automatic-pdf-publication.md)
+
 - [Docling 원본 PDF 재처리](2026-12-01-docling-reprocessing.md)
 
 - [관리자 PDF 일괄 등록](2026-11-18-bulk-pdf-registration.md)

@@ -78,7 +78,8 @@ erDiagram
 | `url` | TEXT NULL | HTTPS 원문 URL (`official-summary`는 필수) |
 | `reviewed_at` | TEXT | 확인일 `YYYY-MM-DD` |
 | `language` | TEXT | `ko` · `en` |
-| `active` | INTEGER | 1 = 현재 개정본. `UNIQUE(logical_id) WHERE active=1`로 하나만 허용 |
+| `active` | BOOLEAN | 현재 개정본. `UNIQUE(logical_id) WHERE active`로 하나만 허용 |
+| `pending_index` | BOOLEAN | PDF 처리에서 두 검색 엔진이 색인하는 대기 개정. 일반 조회와 검색 후보에서 제외 |
 | `imported_at` | TEXT | ISO 시각 |
 
 ### `chunks` / `chunk_pages`
@@ -98,7 +99,7 @@ erDiagram
 
 ### `document_meta` / `document_files`
 
-`document_extractions`는 신규 원본 접수와 기존 PDF의 재처리 작업을 보관한다. 작업 ID, 논리 문서 ID, 상태, 갱신 버전, 실행 토큰, 스냅샷·결정 JSON, 승인 대기 원본, 추출 결과를 저장한다. 신규 원본은 승인 후 `document_files`로 옮겨지고 작업에서는 승인된 개정의 원본을 조회한다. 정상 청크만 기존 개정·색인 경로에 기록한다. 복구 시 기존 버전 2 백업의 작업 목록은 선택적이며, 추출 중이던 작업은 대기 상태로 복구한다.
+`document_extractions`는 신규 원본 접수와 기존 PDF 재처리 작업을 보관한다. 작업 상태는 `queued`, `extracting`, `prepared`, `indexing`, `applied`, `failed`이며 이전 방식의 `review`도 읽는다. 작업은 기준 개정과 메타데이터 버전, PDF 해시, 요청 해시, 페이지별 누락 사유를 보관한다. 새 원본은 접수 시 작업에 저장되고 청크 준비 시 `document_files`에 보관된다. 두 색인이 끝나면 작업의 원본 복사본을 비우고 발행된 개정에서 조회한다. 버전 2 백업의 작업 목록은 선택 사항이다. 복구 시 추출 중 작업은 대기 상태로 돌아가며 색인 중인 개정은 저장소별 색인을 확인한 뒤 활성화한다.
 
 | 테이블 | 내용 |
 |---|---|

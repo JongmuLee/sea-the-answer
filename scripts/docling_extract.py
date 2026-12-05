@@ -75,7 +75,8 @@ def missing_source_words(source, blocks):
 
 
 def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_size=None, reader=None,
-            checkpoint=None, progress=None, page_batch_size=1, notify=None, accurate_tables=False):
+            checkpoint=None, progress=None, page_batch_size=1, notify=None, accurate_tables=False,
+            salvage_loss=False):
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
     import pypdfium2 as pdfium
@@ -84,6 +85,7 @@ def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_
     from docling.datamodel.base_models import DocumentStream
     from docling.datamodel.settings import settings
     from docling_native import prose_rejection
+    from docling_salvage import salvage
 
     if not 1 <= page_batch_size <= 8:
         raise ValueError("INVALID_PAGE_BATCH_SIZE")
@@ -339,8 +341,15 @@ def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_
             emit("page_finished", page=number, status="failed" if errors else "review_needed" if review else "success",
                  errors=sorted(errors), review=sorted(review), peak_rss_mib=peak_rss_mib(), **page_times[number])
             if notify:
+                recovered = []
+                missing_structure = "CHECK_UNRECOVERED_TABLE_STRUCTURE" in review
+                if salvage_loss and (errors or missing_structure):
+                    layout = doc if path != "verified_grid" and number in batch_pages else None
+                    recovered = salvage(pdf, number, layout, text_only_error=not missing_structure and
+                                        errors <= {"UNMAPPED_GLYPH", "SOURCE_TEXT_LOSS"})
                 notify({"event": "page_result", "page": number, "chunks": blocks,
-                        "review": sorted(review), "errors": sorted(errors), "timing": page_times[number]})
+                        "review": sorted(review), "errors": sorted(errors), "timing": page_times[number],
+                        "salvaged": recovered})
     emit("run_finished", pages=len(selected), failed_pages=len(failures), reused_pages=resumed,
          peak_rss_mib=peak_rss_mib())
     return {"pipeline": policy, "reused_pages": resumed,

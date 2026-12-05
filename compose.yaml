@@ -150,6 +150,7 @@ services:
       HAEDAP_CHROMA_HOST: chroma
       HAEDAP_CHROMA_PORT: "8000"
       HAEDAP_EMBED_MODEL_DIR: /opt/models/e5-small
+      HAEDAP_DOCLING_ENABLED: "1"
     depends_on:
       migrate: { condition: service_completed_successfully }
       chroma: { condition: service_healthy }

@@ -61,18 +61,25 @@ def find(ctx, job_id, *, lock=False):
     return job
 
 
+def index_revision(job):
+    return job["body"].get("pendingId") or (job["body"].get("publishedId") if job["state"] == "applied" else None)
+
+
 def summary(db, job, indexes=None):
     body = job["body"]
     published = body.get("publishedId")
     indexes = indexes or {}
     state = job["state"]
-    if published:
+    index_id = index_revision(job)
+    if index_id:
         indexes = indexes or {
-            "opensearch": db.one("SELECT state,error_code FROM rag_lexical_jobs WHERE document_id=%s", (published,)),
+            "opensearch": db.one("SELECT state,error_code FROM rag_lexical_jobs WHERE document_id=%s", (index_id,)),
             "chroma": db.one("SELECT state,error_code FROM rag_index_jobs WHERE document_id=%s AND fingerprint=%s",
-                             (published, fingerprint())),
+                             (index_id, fingerprint())),
         }
-        if state == "applied":
+        if state == "applied" and "omissions" in body:
+            state = "partial" if body["omissions"] else "done"
+        elif state == "applied":
             states = {entry["state"] if entry else "pending" for entry in indexes.values()}
             state = "failed" if states & {"failed", "cancelled"} else "done" if states == {"done"} else "indexing"
             if body["meta"].get("status") == "retired":
@@ -81,7 +88,9 @@ def summary(db, job, indexes=None):
             "state": state, "extractionState": job["state"], "version": job["version"],
             "publishedId": published, "indexes": indexes, "error": body.get("error"),
             "pageCount": body.get("pageCount", 0), "changedPages": body.get("changedPages"),
-            "issues": body.get("issues", {}), "decisions": body.get("decisions", {})}
+            "issues": body.get("issues", {}), "decisions": body.get("decisions", {}),
+            "omissions": body.get("pendingSelection", body).get("omissions", {}),
+            "failurePhase": body.get("failurePhase")}
 
 
 def list_jobs(ctx):
@@ -93,7 +102,7 @@ def list_jobs(ctx):
                      WHERE j.body->>'baseRevision' IS NULL
                         OR (d.id IS NOT NULL AND COALESCE(m.body->>'status','active')<>'deleted')
                      ORDER BY j.updated_at DESC,j.id""")
-    ids = [row["body"]["publishedId"] for row in rows if row["body"].get("publishedId")]
+    ids = [revision for row in rows if (revision := index_revision(row))]
     index_jobs = {}
     if ids:
         index_jobs = {revision: {"opensearch": None, "chroma": None} for revision in ids}
@@ -103,7 +112,7 @@ def list_jobs(ctx):
                              SELECT document_id,state,error_code,'chroma' FROM rag_index_jobs
                              WHERE document_id=ANY(%s) AND fingerprint=%s""", (ids, ids, fingerprint())):
             index_jobs[row["document_id"]][row["engine"]] = {key: row[key] for key in ("state", "error_code")}
-    return {"jobs": [summary(db, job, index_jobs.get(job["body"].get("publishedId"))) for job in rows]}
+    return {"jobs": [summary(db, job, index_jobs.get(index_revision(job))) for job in rows]}
 
 
 def intake_fields(raw, meta):
@@ -156,7 +165,8 @@ def enqueue(ctx):
         require(original or upload, "저장된 PDF가 없습니다.", "NOT_FOUND", 404)
         open_job = db.one("""SELECT * FROM document_extractions WHERE logical_id=%s
                              AND body->>'baseRevision'=%s AND file IS NULL
-                             AND state IN ('queued','extracting','review') ORDER BY updated_at DESC LIMIT 1""",
+                             AND state IN ('queued','extracting','prepared','indexing')
+                             ORDER BY updated_at DESC LIMIT 1""",
                           (logical_id, revision)) if not upload else None
         if open_job:
             return {"job": summary(db, open_job)}
@@ -175,9 +185,10 @@ def enqueue(ctx):
         require(isinstance(upload, dict), "PDF 형식을 확인해 주세요.")
         file = {"name": str(upload.get("name", "document.pdf"))[:200], "base64": upload.get("base64")}
     pdf_hash = sha256(pdf_bytes(file or original)).hexdigest()
+    base_pdf_hash = sha256(pdf_bytes(original)).hexdigest() if original else None
     body = {"document": document, "meta": meta, "baseRevision": revision, "pdfSha256": pdf_hash,
-            "intake": receipt, "sameSource": not upload or bool(original and
-                        pdf_hash == sha256(pdf_bytes(original)).hexdigest())}
+            "basePdfSha256": base_pdf_hash, "intake": receipt,
+            "sameSource": not upload or pdf_hash == base_pdf_hash}
     job = db.one("""INSERT INTO document_extractions(id,logical_id,state,body,file)
                     VALUES(%s,%s,'queued',%s,%s) RETURNING *""",
                  (job_id, logical_id, Jsonb(body), Jsonb(file) if file else None))
@@ -234,6 +245,10 @@ def check_source(db, job):
     if revision:
         require(db.document_meta(revision).get("revision") == body["meta"].get("revision"),
                 "문서 정보가 바뀌었습니다.", "VERSION_CONFLICT", 409)
+        if job["file"] and "basePdfSha256" in body:
+            original = db.one("SELECT name,base64 FROM document_files WHERE id=%s", (revision,))
+            current_hash = sha256(pdf_bytes(original)).hexdigest() if original else None
+            require(current_hash == body["basePdfSha256"], "저장된 원본 PDF가 바뀌었습니다.", "VERSION_CONFLICT", 409)
     require(sha256(pdf_bytes(source_file(db, job))).hexdigest() == body["pdfSha256"],
             "원본 PDF가 바뀌었습니다.", "VERSION_CONFLICT", 409)
 
@@ -249,20 +264,30 @@ def retry(ctx):
     check_source(ctx.db, job)
     body, result = job["body"], job["result"]
     page = ctx.body.get("page")
-    if result:
+    if page is None and body.get("pendingId") and body.get("failurePhase") == "indexing":
+        from ..docling_publication import retry_indexes
+        retry_indexes(ctx.db, body["pendingId"])
+        body.update(error=None, failurePhase=None)
+        return {"job": summary(ctx.db, update(ctx.db, job, "indexing", body, result))}
+    if result and page is not None:
         page_number(page, result["page_count"])
-    else:
+    elif not result:
         require(page is None, "전체 PDF를 다시 추출해 주세요.")
-    body.update(requestedPage=page, forceOcr=ctx.body.get("ocr") is True, error=None)
+    if body.get("pendingId"):
+        ctx.db.discard_staged_document(body.pop("pendingId"))
+        body.pop("pendingSelection", None)
+    body.update(requestedPage=page, forceOcr=ctx.body.get("ocr") is True, error=None, failurePhase=None)
     if body.get("publishedId"):
-        body["changedPages"] = sorted(set(body.get("changedPages") or []) | {page})
+        body["changedPages"] = sorted(set(body.get("changedPages") or []) | {page}) if page else None
     return {"job": summary(ctx.db, update(ctx.db, job, "queued", body, result))}
 
 
 def correct(ctx):
-    job = change(ctx, {"review", "applied"})
+    job = change(ctx, {"review", "applied", "failed"})
     check_source(ctx.db, job)
     body, result = job["body"], job["result"]
+    require(result and (job["state"] != "failed" or body.get("error") == "NO_SEARCHABLE_TEXT"),
+            "교정할 수 있는 추출 결과를 먼저 확인해 주세요.")
     page = page_number(ctx.body.get("page"), result["page_count"])
     blocks = ctx.body.get("blocks")
     require(isinstance(blocks, list) and 0 < len(blocks) <= 1000, "교정할 내용을 입력해 주세요.")
@@ -280,12 +305,13 @@ def correct(ctx):
     result["chunks"] = sorted([c for c in result["chunks"] if c["page"] != page] + chunks,
                               key=lambda chunk: chunk["page"])
     result["errors"].pop(str(page), None)
+    result.get("salvaged", {}).pop(str(page), None)
     result["review"][str(page)] = ["HUMAN_TRANSCRIPTION"]
     body["issues"][str(page)] = {"review": ["HUMAN_TRANSCRIPTION"], "errors": []}
     if body.get("publishedId"):
         body["changedPages"] = sorted(set(body.get("changedPages") or []) | {page})
     ctx.db.audit(ctx.user, "change", "PDF 페이지 교정", job["id"], {"page": page})
-    return {"job": summary(ctx.db, update(ctx.db, job, "review", body, result))}
+    return {"job": summary(ctx.db, update(ctx.db, job, "prepared", body, result))}
 
 
 def approve(ctx):
@@ -294,27 +320,18 @@ def approve(ctx):
     job = find(ctx, request.get("id"), lock=True)
     body, result = job["body"], job["result"]
     approval = digest([request.get("version"), request.get("mode"), request.get("decisions")])
-    if job["state"] == "applied" and body.get("approval") == approval:
+    if job["state"] in {"prepared", "indexing", "applied"} and body.get("approval") == approval:
         return {"job": summary(db, job)}
     require(job["state"] == "review" and job["version"] == request.get("version"),
             "검토 결과가 변경되었습니다.", "VERSION_CONFLICT", 409)
     check_source(db, job)
     validate_result(result, body["pdfSha256"])
-    chunks, decisions = select_chunks(result, existing_chunks(db, job), request.get("mode"),
-                                      request.get("decisions"), changed_pages=body.get("changedPages"))
-    key = digest([result["pipeline"], body["pdfSha256"], chunks, decisions])
-    payload = {"document": {**body["document"], "id": job["logical_id"], "sections": chunks},
-               "meta": body["meta"], "expectedId": body.get("baseRevision") or ""}
-    if job["file"]:
-        payload["file"] = job["file"]
-    saved = db.save_document(payload, reprocessing_key=key)
-    body.update(publishedId=saved["id"], baseRevision=saved["id"], changedPages=[],
-                meta=db.document_meta(saved["id"]), sameSource=True, approval=approval,
-                decisions={**body.get("decisions", {}), **decisions})
-    db.run("UPDATE document_extractions SET file=NULL WHERE id=%s", (job["id"],))
-    db.audit(ctx.user, "change", "PDF 추출 승인", saved["id"],
+    _, decisions = select_chunks(result, existing_chunks(db, job), request.get("mode"),
+                                 request.get("decisions"), changed_pages=body.get("changedPages"))
+    body.update(approval=approval, manualSelection={"mode": request.get("mode"), "decisions": request.get("decisions")})
+    db.audit(ctx.user, "change", "PDF 추출 승인", job["id"],
              {"job": job["id"], "mode": request.get("mode"), "pages": decisions})
-    return {"job": summary(db, update(db, job, "applied", body, result))}
+    return {"job": summary(db, update(db, job, "prepared", body, result))}
 
 
 GET = {PATH: list_jobs}

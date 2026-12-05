@@ -54,20 +54,22 @@ def extract(db, job, models):
     with TemporaryDirectory() as directory:
         result = extract_bounded(pdf, models, "cpu", [page] if page and body.get("forceOcr") else [],
                                  pages=[page] if page else None, batch_size=1, timeout=180,
-                                 progress=Path(directory) / "progress.jsonl")
+                                 progress=Path(directory) / "progress.jsonl", salvage_loss=True)
     if page:
         previous = job["result"]
         if previous["pipeline"] != result["pipeline"] or previous["page_count"] != result["page_count"]:
             raise ValueError("PIPELINE_CHANGED")
         previous["chunks"] = sorted([c for c in previous["chunks"] if c["page"] != page] + result["chunks"],
                                     key=lambda chunk: chunk["page"])
-        for key in ("errors", "review", "page_timings"):
-            previous[key].pop(str(page), None)
-            previous[key].update({str(k): v for k, v in result[key].items()})
+        for key in ("errors", "review", "page_timings", "salvaged"):
+            entries = previous.setdefault(key, {})
+            entries.pop(str(page), None)
+            entries.update({str(k): v for k, v in result[key].items()})
         result = previous
     result["review"] = {str(k): v for k, v in result["review"].items()}
     result["errors"] = {str(k): v for k, v in result["errors"].items()}
     result["page_timings"] = {str(k): v for k, v in result["page_timings"].items()}
+    result["salvaged"] = {str(k): v for k, v in result["salvaged"].items()}
     searchable = {c["page"] for c in result["chunks"]}
     if body["document"]["language"] == "auto":
         body["document"]["language"] = "ko" if any(re.search(r"[가-힣]", c["text"]) for c in result["chunks"]) else "en"
@@ -91,11 +93,12 @@ def process_one(db, models):
     try:
         try:
             result = extract(db, job, models)
-            state = "review"
+            state = "prepared"
         except (OSError, ValueError, RuntimeError, MemoryError) as exc:
             code = str(exc)
             body["error"] = code if code in {"SOURCE_MISSING", "SOURCE_CHANGED", "PIPELINE_CHANGED",
                                             "INVALID_PDF", "INVALID_PAGE_RANGE"} else "EXTRACTION_FAILED"
+            body["failurePhase"] = "extraction"
             state, result = "failed", job["result"]
         db.execute("""UPDATE document_extractions SET state=%s,body=%s,result=%s,
                       version=version+1,updated_at=now(),claim_token=NULL

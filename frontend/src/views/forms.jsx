@@ -94,7 +94,7 @@ export function createForms(model, views) {
           style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}
         >
           <p className={'small muted mb'}>
-            <UiText>{queuePdf ? 'PDF를 선택해 저장하면 서버에서 추출합니다. 원문을 직접 입력해 저장할 수도 있습니다.' : d
+            <UiText>{queuePdf ? 'PDF를 선택해 저장하면 서버에서 추출하고 색인합니다. 원문을 직접 입력해 저장할 수도 있습니다.' : d
               ? 'PDF를 다시 선택하거나 원문 전체를 입력하세요. 추출 결과와 페이지를 확인한 뒤 저장하세요.'
               : 'PDF를 선택하면 페이지별 본문을 읽습니다. 추출 결과와 적용 조건을 확인한 뒤 등록하세요.'}</UiText>
           </p>

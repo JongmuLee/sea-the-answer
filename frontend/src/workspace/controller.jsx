@@ -19,7 +19,7 @@ import { extractionPath, ExtractionReview, ReprocessBatch } from '../components/
 import {UI_LANGUAGE_KEY} from '../lib/ui-language';
 export function createWorkspace() {
   const api = createApiClient(),
-    model = { ...createModel(), api },
+    model = { ...createModel(), api, refreshPublishedDocuments },
     views = createViews(model);
   const {
     state,
@@ -915,13 +915,15 @@ export function createWorkspace() {
       documentForm(editing, api.documentAccessImpact, state.health?.pdfExtraction));
   }
   let pdfIntakeId;
+  async function refreshPublishedDocuments(jobs) {
+    const owner = state.user?.id;
+    if (!owner || !jobs.some(job => job.publishedId && !state.docs.some(doc => doc.id === job.publishedId))) return;
+    const result = await api.documents();
+    if (state.user?.id === owner) { state.docs = result.documents; render(); }
+  }
   function reviewExtraction(id) {
     requireAdmin();
-    const owner = state.user.id;
-    openModal('PDF 추출 검토', <ExtractionReview id={id} api={api} onApplied={async () => {
-      const result = await api.documents();
-      if (state.user?.id === owner) { state.docs = result.documents; render(); }
-    }} />);
+    openModal('PDF 작업 상세', <ExtractionReview id={id} api={api} onPublished={refreshPublishedDocuments} />);
   }
   function reprocessBatch() {
     requireAdmin();
@@ -929,8 +931,8 @@ export function createWorkspace() {
   }
   async function reprocessDocument(revision) {
     requireAdmin();
-    const { job } = await api.request(extractionPath, { id: 'extract-' + uuid(), revision });
-    reviewExtraction(job.id);
+    await api.request(extractionPath, { id: 'extract-' + uuid(), revision });
+    toast('PDF 재처리를 접수했어요.');
   }
   function bulkDocuments() {
     requireAdmin();
@@ -969,9 +971,12 @@ export function createWorkspace() {
       input.value = '';
       input.required = !file;
       input.disabled = !!file;
-      $('#documentForm [name=checked]').checked = false;
+      const checked = $('#documentForm [name=checked]');
+      checked.checked = false;
+      checked.required = !file;
+      checked.closest('label').style.display = file ? 'none' : '';
       if (file && !$('#f-title').value) $('#f-title').value = file.name.replace(/\.pdf$/i, '');
-      $('#pdfProgress').textContent = uploadError || (file ? '저장하면 서버에서 추출합니다.' : '');
+      $('#pdfProgress').textContent = uploadError || (file ? '저장 후 서버에서 추출하고 색인합니다.' : '');
       return;
     }
     if (!file) {
@@ -1033,10 +1038,13 @@ export function createWorkspace() {
       const file = await pdfUpload(uploadedPdf);
       if (generation !== modalGeneration) return;
       const payload = documentSavePayload(v, { existing: editing, id: pdfIntakeId, file, deferPdf: true });
-      const { job } = await api.request(extractionPath, {
+      await api.request(extractionPath, {
         id: pdfIntakeId, revision: editing?.id, document: payload.document, meta: payload.meta, file,
       });
-      if (generation === modalGeneration) reviewExtraction(job.id);
+      if (generation === modalGeneration) {
+        closeModal();
+        toast('PDF 등록을 접수했어요.');
+      }
       return;
     }
     const payload = documentSavePayload(v, {
@@ -1951,7 +1959,11 @@ export function createWorkspace() {
     if (t.id === 'f-documentMode') {
       const fields = $('#document-revision-fields');
       fields.hidden = fields.disabled = t.value !== 'content';
-      $('#documentForm [name=checked]').checked = false;
+      const checked = $('#documentForm [name=checked]');
+      const automatic = state.health?.pdfExtraction && uploadedPdf && t.value === 'content';
+      checked.checked = false;
+      checked.required = !automatic;
+      checked.closest('label').style.display = automatic ? 'none' : '';
       $('#formError').textContent = '';
       return;
     }

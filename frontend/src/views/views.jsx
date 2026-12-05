@@ -18,7 +18,7 @@ import {generationFailureMessage} from '../lib/generation-failure';
 import { ExtractionJobs } from '../components/document-extractions';
 export function createMainViews(model, views) {
   const noop = () => {};
-  const { api, state, canWrite, isAdmin } = model;
+  const { api, state, canWrite, isAdmin, refreshPublishedDocuments } = model;
   const { esc, I, btn, badge, n, options, head, notice, empty, docKind, safeUrl } = helpers;
   const { operationsPage } = views;
   const { reportsPage, editorPage } = views;
@@ -409,7 +409,8 @@ export function createMainViews(model, views) {
             <UiText>{isAdmin() ? btn('문서 등록', 'newDocument', 'primary', 'plus') : ''}</UiText>
           </>,
         )}
-        {isAdmin() && previewRole === 'admin' && state.health?.pdfExtraction && <ExtractionJobs api={api} />}
+        {isAdmin() && previewRole === 'admin' && state.health?.pdfExtraction &&
+          <ExtractionJobs api={api} onPublished={refreshPublishedDocuments} />}
         {
           <>
             <form className={'controls'} id={'docSearch'}>
@@ -555,7 +556,8 @@ export function createMainViews(model, views) {
             )}
           </>,
         )}
-        {isAdmin() && state.health?.pdfExtraction && <ExtractionJobs api={api} logicalId={d.logical_id} />}
+        {isAdmin() && state.health?.pdfExtraction &&
+          <ExtractionJobs api={api} logicalId={d.logical_id} onPublished={refreshPublishedDocuments} />}
         {
           <>
             <UiText>{!d.active

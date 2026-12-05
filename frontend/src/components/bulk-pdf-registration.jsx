@@ -134,13 +134,14 @@ export default function BulkPdfRegistration({ save, exists, refresh, isOpen, que
         </fieldset>;
       })}
       <p className="small muted mt"><UiText>{queuePdf
-        ? '접수 완료 후에는 창을 닫아도 됩니다. 문서 목록에서 파일별 추출과 검토 상태를 확인하세요.'
+        ? '접수 후 추출과 검색 색인이 자동으로 진행됩니다. 문서 목록에서 파일별 상태를 확인하세요.'
         : '저장 완료 후 검색 색인이 별도로 진행됩니다. 처리 중에는 창을 열어 두세요.'}</UiText></p>
-      <label className="checkline"><input type="checkbox" disabled={busy} checked={confirmed} onChange={e => confirm(e.target.checked)} />
-        <UiText>{queuePdf ? '선택한 파일의 버전과 열람 범위를 확인했습니다.' : '선택한 파일의 본문·페이지, 버전과 열람 범위를 확인했습니다.'}</UiText></label>
+      {!queuePdf && <label className="checkline"><input type="checkbox" disabled={busy} checked={confirmed} onChange={e => confirm(e.target.checked)} />
+        <UiText>선택한 파일의 본문·페이지, 버전과 열람 범위를 확인했습니다.</UiText></label>}
       <div className="actions mt">
-        <button type="button" className="btn primary" disabled={busy || !confirmed || !pending} onClick={() => register(false)}><UiText>선택 파일 저장</UiText> ({pending})</button>
-        {rows.some(row => row.state === 'failed') && <button type="button" className="btn" disabled={busy || !confirmed || !failed} onClick={() => register(true)}><UiText>실패 파일 재시도</UiText> ({failed})</button>}
+        <button type="button" className="btn primary" disabled={busy || (!queuePdf && !confirmed) || !pending} onClick={() => register(false)}>
+          <UiText>{queuePdf ? '선택 파일 등록' : '선택 파일 저장'}</UiText> ({pending})</button>
+        {rows.some(row => row.state === 'failed') && <button type="button" className="btn" disabled={busy || (!queuePdf && !confirmed) || !failed} onClick={() => register(true)}><UiText>실패 파일 재시도</UiText> ({failed})</button>}
       </div>
     </>}
     {notice && <p role="alert">{notice}</p>}

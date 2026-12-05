@@ -1,6 +1,7 @@
 # 해답 문서 안내
 
 - [PDF 등록·재처리 작업](specs/docling-registration.md) · [구현 및 검증 계획](plans/2026-12-05-docling-registration.md)
+- [PDF 자동 저장과 양쪽 색인 완료 후 개정 전환](plans/2026-12-05-automatic-pdf-publication.md)
 
 - [원본 PDF 재처리](plans/2026-12-01-docling-reprocessing.md) · [추출기 격리 결정](adr/0025-offline-pdf-reprocessing.md)
 

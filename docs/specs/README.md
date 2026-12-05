@@ -1,5 +1,7 @@
 # specs — 구현 계약
 
+- [PDF 등록·재처리 작업](docling-registration.md) — 자동 추출·저장·색인 및 페이지별 누락 처리.
+
 - [운항 자료 CSV·ZIP·JSON 등록](operation-data-import.md) — 구현됨. 관리자 업로드·미리보기·기존 테이블 등록·참조 파일 연결.
 
 - [AIS·선석 참조 API](port-references.md) — 기존 질문창·다중 항구 서버·앱 어댑터, 오프라인 설치/복구와 부분 비교, 입항 허가 미판정.

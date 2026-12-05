@@ -33,7 +33,7 @@ def extract_bounded(pdf, models, device, forced, pages=None, corrections=None, *
     context = get_context("spawn")
     run = uuid4().hex
     start = monotonic()
-    results, reviews, errors, timings = [], {}, {}, {}
+    results, reviews, errors, timings, salvaged = [], {}, {}, {}, {}
     peak, cuda, scan_seconds = 0, None, 0.
 
     def log(event, **fields):
@@ -72,6 +72,8 @@ def extract_bounded(pdf, models, device, forced, pages=None, corrections=None, *
                         reviews[number] = record["review"]
                     if record["errors"]:
                         errors[number] = record["errors"]
+                    if record.get("salvaged"):
+                        salvaged[number] = record["salvaged"]
                     page = None
                     deadline = monotonic() + max(timeout, 180)
                     continue
@@ -111,5 +113,7 @@ def extract_bounded(pdf, models, device, forced, pages=None, corrections=None, *
             "page_timings": timings, "reused_pages": sum(bool(t.get("reused")) for t in timings.values()),
             "text_layer_seconds": round(scan_seconds, 3), "device": device,
             "seconds": round(monotonic()-start, 2), "peak_rss_mib": peak, "peak_cuda_mib": cuda}
+    if options.get("salvage_loss"):
+        data["salvaged"] = salvaged
     log("verification_finished", pages=len(selected), failed_pages=len(errors), peak_rss_mib=peak)
     return data

@@ -37,12 +37,41 @@ def by_page(chunks):
 def valid_chunks(chunks):
     return bool(chunks) and all(
         0 < len(chunk["heading"].strip()) <= 200 and 0 < len(chunk["text"].strip()) <= 20000
+        and "\x00" not in chunk["heading"] + chunk["text"]
         and not damaged(chunk["heading"] + chunk["text"]) for chunk in chunks
     )
 
 
 def blocked(result, page):
     return bool(result["errors"].get(str(page))) or STRUCTURE_WARNING in result["review"].get(str(page), [])
+
+
+def automatic_chunks(result, existing, *, changed_pages=None):
+    fresh, previous = by_page(result["chunks"]), by_page(existing)
+    selected, decisions, omissions = [], {}, {}
+    for page in result["pages"]:
+        if changed_pages is not None and page not in changed_pages:
+            selected.extend(previous[page])
+            continue
+        key = str(page)
+        reasons = list(result["errors"].get(key, []))
+        if STRUCTURE_WARNING in result["review"].get(key, []):
+            reasons.append(STRUCTURE_WARNING)
+        if reasons:
+            candidates = result.get("salvaged", {}).get(key, [])
+        else:
+            candidates = fresh[page]
+        safe = [chunk for chunk in candidates if type(chunk["page"]) is int and chunk["page"] == page
+                and valid_chunks([chunk])]
+        if len(safe) != len(candidates):
+            reasons.append("INVALID_SEARCH_CHUNK")
+        if not safe and not reasons:
+            reasons.append("NO_SEARCHABLE_TEXT")
+        selected.extend(safe)
+        decisions[key] = ("partial" if reasons else "new") if safe else "exclude"
+        if reasons:
+            omissions[key] = reasons
+    return selected, decisions, omissions
 
 
 def select_chunks(result, existing, mode, decisions=None, *, changed_pages=None):
