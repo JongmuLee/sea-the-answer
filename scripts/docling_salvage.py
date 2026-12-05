@@ -1,10 +1,10 @@
 """Recover native prose only where the PDF separates it from damaged structure."""
 
-from io import BytesIO
 import re
 
 from api.docling_chunks import damaged
 from docling_tables import table_note_start
+from docling_source import pdf_input
 
 
 UNSAFE = re.compile(r"[=≈±≤≥∑∫√^{}\\]|[\u0000\u2200-\u22ff]|\(cid:\d+\)|\b[A-Za-z]\s*/\s*[A-Za-z]\b")
@@ -37,7 +37,7 @@ def salvage(pdf, number, layout=None, *, text_only_error=False):
     from pdfminer.pdfexceptions import PDFException
 
     try:
-        with pdfplumber.open(BytesIO(pdf), pages=[number]) as document:
+        with pdfplumber.open(pdf_input(pdf), pages=[number]) as document:
             page = document.pages[0]
             if page.rotation:
                 return []

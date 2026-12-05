@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import base64
-
-from fastapi import Response
-
 from ..errors import ApiError, require
+from ..pdf_storage import pdf_response, revision_source
 from ..web import security
 from ..question_router import answer as route_answer
 from ..question_requests import report_source_ids
@@ -26,10 +23,9 @@ def document_detail(ctx):
         raise ApiError(404, "NOT_FOUND", "API 경로를 찾을 수 없습니다.")
     doc_id = ctx.path[len("documents/"):-len("/pdf")]
     require(ctx.db.can_read_document(ctx.user, doc_id), "문서 열람 권한이 없습니다.", "FORBIDDEN", 403)
-    file = ctx.db.one("SELECT name,base64 FROM document_files WHERE id=%s", (doc_id,))
+    file = revision_source(ctx.db.db, doc_id)
     require(file, "저장된 PDF가 없습니다.", "NOT_FOUND", 404)
-    return Response(content=base64.b64decode(file["base64"]), media_type="application/pdf",
-                    headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+    return pdf_response(ctx.db.db, file)
 
 
 def history(ctx):

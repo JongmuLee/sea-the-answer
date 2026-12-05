@@ -4,7 +4,6 @@ from contextlib import closing
 from functools import lru_cache
 from hashlib import sha256
 from importlib.metadata import version
-from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -15,11 +14,13 @@ from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from api.docling_chunks import damaged, page_chunks, reviewed_chunks
+from api.pdf_storage import PDF_LIMIT, PDF_PAGE_LIMIT
 from api.rag_preprocessing import preprocess_sections
 from docling_math import (RegionReader, UnverifiedRuledTables, native_chunks, native_ruled_page,
                           prepare_numbered_grids)
 from docling_native import NativeFonts
 from docling_checkpoint import digest, read_page, write_json
+from docling_source import pdf_digest, pdf_input, size_and_header
 
 
 def pipeline_version():
@@ -105,7 +106,7 @@ def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_
                 log.write(json.dumps(record, ensure_ascii=True) + "\n")
 
     start = perf_counter()
-    source_hash = sha256(pdf).hexdigest()
+    source_hash = pdf_digest(pdf)
     edits = {}
     review_hash = None
     if corrections is not None:
@@ -121,7 +122,8 @@ def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_
         torch.cuda.reset_peak_memory_stats()
     else:
         torch.set_num_threads(min(4, torch.get_num_threads()))
-    if len(pdf) > 25 * 1024 * 1024 or not pdf.startswith(b"%PDF-"):
+    size, header = size_and_header(pdf)
+    if size > PDF_LIMIT or header != b"%PDF-":
         raise ValueError("INVALID_PDF")
     scan_start = perf_counter()
     emit("stage_started", stage="text_layer", pipeline=pipeline_version(), source=source_hash)
@@ -130,7 +132,7 @@ def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_
         selected = sorted(set(pages or range(1, count + 1)))
         if not set(edits) <= set(selected):
             raise ValueError("INVALID_REVIEW_PAGE")
-        if count > 1000 or not selected or not set(selected + list(forced)) <= set(range(1, count+1)):
+        if count > PDF_PAGE_LIMIT or not selected or not set(selected + list(forced)) <= set(range(1, count+1)):
             raise ValueError("INVALID_PAGE_RANGE")
         ocr = set(forced)
         native_text = {}
@@ -163,8 +165,9 @@ def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_
         previous = settings.debug.profile_pipeline_timings
         settings.debug.profile_pipeline_timings = True
         try:
+            document_input = pdf if isinstance(pdf, Path) else DocumentStream(name="source.pdf", stream=pdf_input(pdf))
             result = converter(models, device, use_ocr, use_table_model).convert(
-                DocumentStream(name="source.pdf", stream=BytesIO(pdf)), page_range=(numbers[0], numbers[-1]))
+                document_input, page_range=(numbers[0], numbers[-1]))
         finally:
             settings.debug.profile_pipeline_timings = previous
         if result.status.value != "success" or set(result.document.pages) != set(numbers):
@@ -227,7 +230,7 @@ def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_
             @lru_cache(maxsize=1)
             def ruled():
                 import pdfplumber
-                with pdfplumber.open(BytesIO(pdf), pages=[number]) as document:
+                with pdfplumber.open(pdf_input(pdf), pages=[number]) as document:
                     return document.pages[0].find_tables()
 
             @lru_cache(maxsize=1)
@@ -389,7 +392,7 @@ def main():
     else:
         run = extract
         options = {}
-    data = run(args.pdf.read_bytes() if args.pdf else sys.stdin.buffer.read(),
+    data = run(args.pdf if args.pdf else sys.stdin.buffer.read(PDF_LIMIT + 1),
                args.models.resolve(), args.device, args.ocr_page, args.page,
                json.loads(args.reviewed_pages.read_text(encoding="utf-8-sig")) if args.reviewed_pages else None,
                batch_size=args.batch_size, checkpoint=args.checkpoint,

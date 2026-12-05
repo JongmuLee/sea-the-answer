@@ -113,7 +113,8 @@ class NativeFonts:
     @cached_property
     def document(self):
         from pypdf import PdfReader
-        return PdfReader(BytesIO(self.pdf))
+        from docling_source import pdf_input
+        return PdfReader(pdf_input(self.pdf))
 
     @cached_property
     def outlines(self):

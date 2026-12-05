@@ -1,10 +1,10 @@
 """Process PostgreSQL PDF jobs in the separate CPU extraction environment."""
 
-import base64
 import os
 import re
 from hashlib import sha256
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
 from time import sleep
 from uuid import uuid4
@@ -14,6 +14,8 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from docling_watchdog import extract_bounded
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+from api.pdf_storage import job_source, source_chunks
 
 
 def claim(db):
@@ -42,16 +44,20 @@ def unlock(db, identity):
 
 def extract(db, job, models):
     body = job["body"]
-    file = job["file"] or db.execute("SELECT base64 FROM document_files WHERE id=%s",
-                                     (body.get("baseRevision"),)).fetchone()
-    db.commit()
-    if not file:
-        raise ValueError("SOURCE_MISSING")
-    pdf = base64.b64decode(file["base64"], validate=True)
-    if sha256(pdf).hexdigest() != body["pdfSha256"]:
-        raise ValueError("SOURCE_CHANGED")
     page = body.get("requestedPage")
     with TemporaryDirectory() as directory:
+        pdf = Path(directory) / "source.pdf"
+        source = job_source(db, job)
+        if not source:
+            raise ValueError("SOURCE_MISSING")
+        digest = sha256()
+        with pdf.open("wb") as output:
+            for part in source_chunks(db, source):
+                digest.update(part)
+                output.write(part)
+        db.commit()
+        if digest.hexdigest() != body["pdfSha256"]:
+            raise ValueError("SOURCE_CHANGED")
         result = extract_bounded(pdf, models, "cpu", [page] if page and body.get("forceOcr") else [],
                                  pages=[page] if page else None, batch_size=1, timeout=180,
                                  progress=Path(directory) / "progress.jsonl", salvage_loss=True)

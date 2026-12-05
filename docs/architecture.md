@@ -79,6 +79,8 @@ flowchart LR
 
 기본 Compose의 PDF 등록과 원본 재처리는 관리자 추출 작업 API에서 접수한다. CPU 작업자가 PostgreSQL 큐에서 작업을 가져와 Docling을 실행한다. `rag-worker`의 `docling_publication`이 안전한 청크를 검색 대기 개정으로 저장한다. OpenSearch 작업자와 Chroma 작업자가 각각 색인을 확인하면 같은 트랜잭션에서 원본 해시와 기준 개정을 다시 확인하고 현재 개정을 전환한다. 원본 PDF는 PostgreSQL에 저장하며 외부 추출 서비스에 보내지 않는다. [추출 작업 계약](specs/docling-registration.md)
 
+Next.js는 PDF와 백업 파일을 전송하는 전용 경로에서 요청 본문을 스트리밍으로 전달한다. API는 PDF의 크기와 형식을 확인한 뒤, PDF 원본의 SHA-256 참조와 추출 작업을 PostgreSQL의 같은 트랜잭션에 기록한다.
+
 수동 본문 등록과 별도 작업자가 없는 구성은 `POST /api/changes`의 `document.save`로 원문을 전달한다. 이 경로에서는 `api/rag_preprocessing.py`가 페이지별 원문을 청크로 나눈다.
 
 오프라인 명령으로 직접 재처리할 때는 격리된 로컬 Docling 프로세스에서 원본을 읽고, 페이지 검토 결과를 기존 개정 저장 경로에 전달한다. [오프라인 원본 재처리 절차](user-guide.md#원본-pdf-한-건-재처리)

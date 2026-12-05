@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import base64
 from getpass import getpass
 import hashlib
 import json
@@ -16,6 +15,7 @@ sys.path.insert(0, str(ROOT / "backend" if (ROOT / "backend/api").is_dir() else 
 from api.docling_review import select_chunks, validate_result
 from api.errors import ApiError, require
 from api.passwords import verify_password
+from api.pdf_storage import source_chunks
 from api.store import Workspace
 from api.validation import stamp
 
@@ -31,11 +31,12 @@ def snapshot(store, username, password, document_id, *, lock=False):
     require(user and verify_password(password, user["password"]) and not user["must_change_password"],
             "활성 계정과 비밀번호를 확인해 주세요.", "LOGIN_FAILED", 401)
     store.permit(user)
-    row = store.one("""SELECT d.*,f.base64 FROM documents d JOIN document_files f ON f.id=d.id
+    row = store.one("""SELECT d.*,f.base64,f.pdf_hash FROM documents d JOIN document_files f ON f.id=d.id
         WHERE d.active AND d.logical_id=%s""" + (" FOR UPDATE OF d" if lock else ""), (document_id,))
     require(row and store.can_read_document(user, row["id"]), "현재 개정과 원본 PDF를 확인해 주세요.")
     meta = store.document_meta(row["id"])
-    pdf = base64.b64decode(row.pop("base64"), validate=True)
+    source = {key: row.pop(key, None) for key in ("base64", "pdf_hash")}
+    pdf = b"".join(source_chunks(store.db, source))
     ticket = {"logical_id": document_id, "revision": row["id"], "meta_revision": meta["revision"],
               "pdf_sha256": hashlib.sha256(pdf).hexdigest()}
     return user, row, meta, pdf, ticket

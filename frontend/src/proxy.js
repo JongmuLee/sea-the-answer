@@ -10,4 +10,4 @@ export function proxy(request) {
   return NextResponse.rewrite(new URL(pathname + search, origin));
 }
 
-export const config = { matcher: '/api/:path*' };
+export const config = { matcher: '/api/((?!document-extractions/upload$|backups/upload$).*)' };

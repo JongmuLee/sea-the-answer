@@ -1,9 +1,13 @@
 // PDF.js is bundled locally: uploaded document bytes never leave this server/browser.
-export const PDF_BYTE_LIMIT = 25 * 1024 * 1024;
+export const PDF_BYTE_LIMIT = 100 * 1024 * 1024;
+export const LEGACY_PDF_BYTE_LIMIT = 25 * 1024 * 1024;
 
-export async function pdfUpload(file) {
-  if (!file || file.size > PDF_BYTE_LIMIT) throw Error('25MB 이하의 PDF를 선택해 주세요.');
-  return encodePdf(file.name, new Uint8Array(await file.arrayBuffer()));
+export function pdfUploadForm(metadata, file) {
+  if (!file || file.size > PDF_BYTE_LIMIT) throw Error('100MB 이하의 PDF를 선택해 주세요.');
+  const form = new FormData();
+  form.set('metadata', JSON.stringify(metadata));
+  form.set('file', file);
+  return form;
 }
 
 function encodePdf(name, bytes) {
@@ -14,7 +18,7 @@ function encodePdf(name, bytes) {
 }
 
 export async function extractPdf(file, progress = () => {}, { includeFile = true } = {}) {
-  if (!file || file.size > PDF_BYTE_LIMIT) throw Error('25MB 이하의 PDF를 선택해 주세요.');
+  if (!file || file.size > LEGACY_PDF_BYTE_LIMIT) throw Error('25MB 이하의 PDF를 선택해 주세요.');
   const bytes = new Uint8Array(await file.arrayBuffer());
   const pdfjs = await import(/* webpackIgnore: true */ '/vendor/pdfjs/pdf.mjs');
   const base = new URL('/vendor/pdfjs/', window.location.origin).href;

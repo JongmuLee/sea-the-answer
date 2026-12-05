@@ -99,12 +99,13 @@ erDiagram
 
 ### `document_meta` / `document_files`
 
-`document_extractions`는 신규 원본 접수와 기존 PDF 재처리 작업을 보관한다. 작업 상태는 `queued`, `extracting`, `prepared`, `indexing`, `applied`, `failed`이며 이전 방식의 `review`도 읽는다. 작업은 기준 개정과 메타데이터 버전, PDF 해시, 요청 해시, 페이지별 누락 사유를 보관한다. 새 원본은 접수 시 작업에 저장되고 청크 준비 시 `document_files`에 보관된다. 두 색인이 끝나면 작업의 원본 복사본을 비우고 발행된 개정에서 조회한다. 버전 2 백업의 작업 목록은 선택 사항이다. 복구 시 추출 중 작업은 대기 상태로 돌아가며 색인 중인 개정은 저장소별 색인을 확인한 뒤 활성화한다.
+`document_extractions`는 신규 원본 접수와 기존 PDF 재처리 작업을 보관한다. 작업 상태는 `queued`, `extracting`, `prepared`, `indexing`, `applied`, `failed`이며 이전 방식의 `review`도 읽는다. 작업은 기준 개정과 메타데이터 버전, PDF 해시, 요청 해시, 페이지별 누락 사유를 보관한다. 바이너리 원본은 파일 접수 시 해시로 참조하며 청크 저장 시 만들어지는 개정도 같은 원본을 참조한다. 버전 2 백업의 작업 목록은 선택 사항이다. 복구 시 추출 중 작업은 대기 상태로 돌아가며 색인 중인 개정은 저장소별 색인을 확인한 뒤 활성화한다.
 
 | 테이블 | 내용 |
 |---|---|
 | `document_meta(id, body)` | 개정본별 메타 JSON: `{scope, status, issuer, issuedAt, revisedAt, applicability, revision}` |
-| `document_files(id, name, base64)` | 개정본의 원본 PDF (Base64, 25MB 이하). 새 개정에 파일이 없으면 이전 개정의 PDF를 복사 |
+| `document_files(id, name, base64, pdf_hash)` | 개정별 원본 참조. 동일 원본의 새 개정은 같은 SHA-256을 참조하고 기존 Base64 원본도 읽을 수 있음 |
+| `pdf_blobs(sha256, size)` / `pdf_blob_parts(sha256, part, data)` | PDF 본문을 SHA-256으로 중복 제거하고 최대 1MiB씩 나눈 바이너리로 저장. 개정과 `document_extractions.pdf_hash`가 공유 |
 
 - `scope`: `all`(로그인 사용자) · `operator`(담당자·관리자) · `admin`(관리자만). 바꾸면 같은 논리 문서의 **모든 개정본**에 적용.
 - `status`: `active`(사용 중) · `retired`(폐기) · `deleted`(삭제 — 행은 남기고 검색·열람에서 제외).

@@ -80,11 +80,11 @@ export default function BulkPdfRegistration({ save, exists, refresh, isOpen, que
       catch { setNotice('문서 목록을 갱신하지 못했습니다. 문서 화면에서 새로고침해 주세요.'); }
     });
   }
-  const ready = state => rows.filter(row => row.selected && row.state === state && !rowErrors(row).length).length;
+  const ready = state => rows.filter(row => row.selected && row.state === state && !rowErrors(row, queuePdf).length).length;
   const pending = ready('pending'), failed = ready('failed');
   const editable = rows.filter(row => row.state !== 'saved');
   return <div>
-    <label className="field"><UiText>PDF 파일 선택 (파일당 최대 25MB)</UiText>
+    <label className="field"><UiText>{queuePdf ? 'PDF 파일 선택 (파일당 최대 100MB)' : 'PDF 파일 선택 (파일당 최대 25MB)'}</UiText>
       <input type="file" multiple accept=".pdf,application/pdf" disabled={busy} onChange={e => {
         const added = Array.from(e.target.files, newPdfRow);
         e.target.value = '';
@@ -107,7 +107,7 @@ export default function BulkPdfRegistration({ save, exists, refresh, isOpen, que
         </div>
       </fieldset>
       {rows.map(row => {
-        const errors = rowErrors(row);
+        const errors = rowErrors(row, queuePdf);
         const locked = busy || row.state === 'saved' || row.uncertain;
         return <fieldset className="mt" key={row.id}>
           <legend><label><input type="checkbox" checked={row.selected} disabled={busy || row.state === 'saved'}

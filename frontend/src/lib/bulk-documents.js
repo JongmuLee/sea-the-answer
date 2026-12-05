@@ -1,5 +1,5 @@
 import { uuid } from './id.js';
-import { extractPdf, PDF_BYTE_LIMIT, pdfUpload, sectionsToText } from './pdf.js';
+import { extractPdf, LEGACY_PDF_BYTE_LIMIT, PDF_BYTE_LIMIT, sectionsToText } from './pdf.js';
 import { documentSavePayload } from './document-save.js';
 
 export function newPdfRow(file) {
@@ -11,9 +11,10 @@ export function newPdfRow(file) {
   };
 }
 
-export function rowErrors(row) {
+export function rowErrors(row, queuePdf = false) {
   const errors = [];
-  if (row.file.size > PDF_BYTE_LIMIT) errors.push('파일당 최대 25MB입니다.');
+  if (row.file.size > (queuePdf ? PDF_BYTE_LIMIT : LEGACY_PDF_BYTE_LIMIT))
+    errors.push(queuePdf ? '파일당 최대 100MB입니다.' : '파일당 최대 25MB입니다.');
   for (const [key, label, limit] of [
     ['title', '문서명', 200], ['version', '버전', 100], ['reference', '조항·참조명', 200],
   ]) {
@@ -41,7 +42,7 @@ function unknownOutcome(error) {
   return ['NETWORK', 'RESPONSE', 'VERSION_CONFLICT'].includes(error.code) || error.status >= 500;
 }
 
-// File objects remain in the list. Extracted source and Base64 live only for this call.
+// Keep the browser File for server uploads and the extracted source for the PDF.js fallback.
 export async function savePdfRow(row, { save, exists, update, extract = extractPdf, queuePdf = false }) {
   async function reconcile() {
     update({ uncertain: true, progress: '저장 여부 확인 중' });
@@ -52,7 +53,7 @@ export async function savePdfRow(row, { save, exists, update, extract = extractP
     }
   }
   if (row.uncertain && await reconcile()) return;
-  const data = queuePdf ? { file: await pdfUpload(row.file) } : await extract(row.file, progress => update({ progress }));
+  const data = queuePdf ? { file: row.file } : await extract(row.file, progress => update({ progress }));
   if (data.sections) update({ emptyPages: data.emptyPages, pageCount: data.sections.length });
   update({ progress: queuePdf ? 'PDF 접수 중' : '저장 중' });
   const values = queuePdf ? row : { ...row, text: sectionsToText(data.sections) };
@@ -74,7 +75,7 @@ export async function savePdfRow(row, { save, exists, update, extract = extractP
 export async function savePdfBatch(rows, { updateRow, isOpen, ...services }, retry = false) {
   for (const row of rows) {
     if (!isOpen()) break;
-    if (!row.selected || row.state !== (retry ? 'failed' : 'pending') || rowErrors(row).length) continue;
+    if (!row.selected || row.state !== (retry ? 'failed' : 'pending') || rowErrors(row, services.queuePdf).length) continue;
     const update = patch => updateRow(row.id, patch);
     update({ state: 'processing', progress: services.queuePdf ? 'PDF 접수 중' : 'PDF 추출 중', error: '' });
     try {

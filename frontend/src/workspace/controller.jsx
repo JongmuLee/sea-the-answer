@@ -7,7 +7,7 @@ import { createModel } from '../lib/model';
 import { createApiClient } from '../lib/api';
 import { createViews } from '../views';
 import { btn, badge, notice, empty, dateText, n, download, options } from '../components/common';
-import { extractPdf, pdfUpload, PDF_BYTE_LIMIT } from '../lib/pdf';
+import { extractPdf, pdfUploadForm, PDF_BYTE_LIMIT } from '../lib/pdf';
 import { documentSavePayload } from '../lib/document-save';
 import { toCsv } from '../lib/csv';
 import { uuid } from '../lib/id';
@@ -944,7 +944,8 @@ export function createWorkspace() {
       save={payload => {
         if (!isOpen()) throw Error('등록 창을 다시 열어 주세요.');
         return queuePdf
-          ? api.request(extractionPath, { id: payload.document.id, document: payload.document, meta: payload.meta, file: payload.file })
+          ? api.request(extractionPath + '/upload', pdfUploadForm(
+            { id: payload.document.id, document: payload.document, meta: payload.meta }, payload.file))
           : api.change('document.save', payload);
       }}
       exists={async id => {
@@ -967,7 +968,7 @@ export function createWorkspace() {
     if (state.health?.pdfExtraction) {
       const input = $('#f-text');
       uploadedPdf = file || null;
-      uploadError = file && file.size > PDF_BYTE_LIMIT ? '25MB 이하의 PDF를 선택해 주세요.' : '';
+      uploadError = file && file.size > PDF_BYTE_LIMIT ? '100MB 이하의 PDF를 선택해 주세요.' : '';
       input.value = '';
       input.required = !file;
       input.disabled = !!file;
@@ -1035,12 +1036,10 @@ export function createWorkspace() {
       throw Error('PDF를 다시 선택하거나 선택을 해제한 뒤 본문을 입력해 주세요. ' + uploadError);
     if (state.health?.pdfExtraction && uploadedPdf && v.documentMode !== 'metadata') {
       const generation = modalGeneration;
-      const file = await pdfUpload(uploadedPdf);
-      if (generation !== modalGeneration) return;
-      const payload = documentSavePayload(v, { existing: editing, id: pdfIntakeId, file, deferPdf: true });
-      await api.request(extractionPath, {
-        id: pdfIntakeId, revision: editing?.id, document: payload.document, meta: payload.meta, file,
-      });
+      const payload = documentSavePayload(v, { existing: editing, id: pdfIntakeId, deferPdf: true });
+      await api.request(extractionPath + '/upload', pdfUploadForm({
+        id: pdfIntakeId, revision: editing?.id, document: payload.document, meta: payload.meta,
+      }, uploadedPdf));
       if (generation === modalGeneration) {
         closeModal();
         toast('PDF 등록을 접수했어요.');
@@ -1447,13 +1446,13 @@ export function createWorkspace() {
               className={'file-input'}
               name={'file'}
               type={'file'}
-              accept={'.json,application/json'}
+              accept={'.zip,.json,application/zip,application/json'}
               required
               onChange={noop}
             />
             <p className={'small muted'}>
               <UiText>{
-                '100MB 이하의 해답 전체 백업 JSON을 가져옵니다. 목록에 추가된 뒤 별도로 복구를 실행할 수 있습니다.'
+                '해답 전체 백업 ZIP 또는 기존 JSON을 가져옵니다. 목록에 추가된 뒤 복구를 실행할 수 있습니다.'
               }</UiText>
             </p>
           </>,
@@ -1765,12 +1764,9 @@ export function createWorkspace() {
       toast('백업을 만들었어요.');
     },
     downloadBackup: async (id) => {
-      const data = await api.request('/api/backups/' + id);
-      download(
-        '해답_전체백업_' + data.createdAt.slice(0, 10) + '.json',
-        JSON.stringify(data),
-        'application/json',
-      );
+      const link = document.createElement('a');
+      link.href = '/api/backups/' + encodeURIComponent(id) + '/download';
+      link.click();
     },
     restoreBackup: restoreDialog,
     help: () =>
@@ -1919,9 +1915,11 @@ export function createWorkspace() {
         }
         if (f.id === 'backupImportForm') {
           const file = f.querySelector('[name=file]').files[0];
-          if (!file || file.size > 100 * 1024 * 1024)
-            throw Error('100MB 이하의 해답 전체 백업 JSON을 선택해 주세요.');
-          await api.request('/api/backups/import', JSON.parse(await file.text()));
+          if (!file || file.size > 2 * 1024 ** 3)
+            throw Error('2GB 이하의 해답 전체 백업 파일을 선택해 주세요.');
+          const archive = new FormData();
+          archive.set('file', file);
+          await api.request('/api/backups/upload', archive);
           closeModal();
           await refreshAdmin();
           toast('백업 파일을 목록에 추가했어요.');

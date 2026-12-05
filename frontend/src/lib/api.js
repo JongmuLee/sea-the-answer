@@ -12,6 +12,7 @@ export function createApiClient() {
   }
   async function request(path, body, retry = true) {
     let response;
+    const multipart = body instanceof FormData;
     try {
       response = await fetch(path, {
         method: body === undefined ? 'GET' : 'POST',
@@ -26,12 +27,12 @@ export function createApiClient() {
           ...(body === undefined
             ? {}
             : {
-                'Content-Type': 'application/json',
+                ...(multipart ? {} : { 'Content-Type': 'application/json' }),
                 'X-Haedap-Token': token,
               }),
         },
-        body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(path.startsWith('/api/operations/import/') ? 120000 : ['/api/ask','/api/skills/run'].includes(path) ? askTimeoutMs : 32000),
+        body: body === undefined || multipart ? body : JSON.stringify(body),
+        signal: AbortSignal.timeout(multipart ? 600000 : path.startsWith('/api/operations/import/') ? 120000 : ['/api/ask','/api/skills/run'].includes(path) ? askTimeoutMs : 32000),
       });
     } catch (error) {
       throw new ApiError(

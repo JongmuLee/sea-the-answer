@@ -90,7 +90,7 @@ class DocumentStore:
         payload = "haedap-chunk-v1\n" + json.dumps(normalized, ensure_ascii=False, separators=(",", ":"))
         return sha256(payload.encode("utf-8"))
 
-    def save_document(self, payload: dict, *, reprocessing_key: str | None = None, stage=False) -> dict:
+    def save_document(self, payload: dict, *, reprocessing_key: str | None = None, stage=False, pdf_ref=None) -> dict:
         mode = payload.get("mode", "content")
         require(mode in ("content", "metadata"), "문서 저장 방식을 확인해 주세요.")
         if mode == "metadata":
@@ -158,19 +158,23 @@ class DocumentStore:
         if not stage:
             self.update_historical_scope(logical_id, revision_id, next_meta["scope"])
         file = payload.get("file")
-        if file:
+        if pdf_ref:
+            self.run("""INSERT INTO document_files(id,name,pdf_hash) VALUES(%s,%s,%s)
+                        ON CONFLICT(id) DO UPDATE SET name=excluded.name,pdf_hash=excluded.pdf_hash,base64=NULL""",
+                     (revision_id, *pdf_ref))
+        elif file:
             try:
                 raw_bytes = base64.b64decode(file["base64"], validate=True)
             except (ValueError, KeyError) as exc:
                 raise ApiError(400, "INVALID_INPUT", "PDF 형식을 확인해 주세요.") from exc
             require(len(raw_bytes) <= 25 * 1024 * 1024 and raw_bytes.startswith(b"%PDF-"), "PDF는 25MB 이하의 유효한 파일이어야 합니다.")
-            self.run("INSERT INTO document_files VALUES(%s,%s,%s) ON CONFLICT(id) DO UPDATE SET name=excluded.name,base64=excluded.base64",
+            self.run("""INSERT INTO document_files(id,name,base64) VALUES(%s,%s,%s)
+                        ON CONFLICT(id) DO UPDATE SET name=excluded.name,base64=excluded.base64,pdf_hash=NULL""",
                      (revision_id, str(file.get("name", "document.pdf"))[:200], file["base64"]))
         elif current:
-            old_file = self.one("SELECT name,base64 FROM document_files WHERE id=%s", (current["id"],))
-            if old_file:
-                self.run("INSERT INTO document_files VALUES(%s,%s,%s) ON CONFLICT(id) DO NOTHING",
-                         (revision_id, old_file["name"], old_file["base64"]))
+            self.run("""INSERT INTO document_files(id,name,base64,pdf_hash)
+                        SELECT %s,name,base64,pdf_hash FROM document_files WHERE id=%s
+                        ON CONFLICT(id) DO NOTHING""", (revision_id, current["id"]))
         enqueue(self, revision_id)
         return {"id": revision_id, "status": "unchanged" if unchanged else "updated" if current else "created"}
 

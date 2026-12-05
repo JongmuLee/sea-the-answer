@@ -18,16 +18,17 @@ def worker(connection, pdf, models, device, forced, pages, options):
 
 
 def extract_bounded(pdf, models, device, forced, pages=None, corrections=None, *, timeout, progress, **options):
-    from hashlib import sha256
     import pypdfium2 as pdfium
-    from docling_extract import pipeline_version
+    from docling_extract import PDF_LIMIT, PDF_PAGE_LIMIT, pipeline_version
+    from docling_source import pdf_digest, size_and_header
 
-    if len(pdf) > 25 * 1024 * 1024 or not pdf.startswith(b"%PDF-"):
+    size, header = size_and_header(pdf)
+    if size > PDF_LIMIT or header != b"%PDF-":
         raise ValueError("INVALID_PDF")
     with pdfium.PdfDocument(pdf) as source:
         count = len(source)
     selected = sorted(set(pages or range(1, count + 1)))
-    if count > 1000 or not selected or not set(selected + list(forced)) <= set(range(1, count + 1)):
+    if count > PDF_PAGE_LIMIT or not selected or not set(selected + list(forced)) <= set(range(1, count + 1)):
         raise ValueError("INVALID_PAGE_RANGE")
     progress.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     context = get_context("spawn")
@@ -107,7 +108,7 @@ def extract_bounded(pdf, models, device, forced, pages=None, corrections=None, *
             errors[page] = [reason or "PAGE_WORKER_EXIT"]
             timings[page] = {"seconds": timeout if reason == "PAGE_TIMEOUT" else None, "last_stage": stage}
             log("page_finished", page=page, status="failed", errors=errors[page], **timings[page])
-    data = {"pipeline": pipeline_version(), "pdf_sha256": sha256(pdf).hexdigest(), "review_sha256": None,
+    data = {"pipeline": pipeline_version(), "pdf_sha256": pdf_digest(pdf), "review_sha256": None,
             "page_count": count, "pages": selected, "force_ocr": sorted(set(forced)),
             "chunks": sorted(results, key=lambda chunk: chunk["page"]), "review": reviews, "errors": errors,
             "page_timings": timings, "reused_pages": sum(bool(t.get("reused")) for t in timings.values()),

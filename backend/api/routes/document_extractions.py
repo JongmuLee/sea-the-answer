@@ -5,12 +5,13 @@ import os
 import re
 from hashlib import sha256
 
-from fastapi import Response
 from psycopg.types.json import Jsonb
 
 from ..docling_chunks import reviewed_chunks
 from ..docling_review import blocked, by_page, digest, select_chunks, valid_chunks, validate_result
 from ..errors import ApiError, require
+from ..pdf_storage import (job_source, pdf_response, promote_legacy_source, revision_source,
+                           source_digest, store_blob)
 from ..rag_jobs import fingerprint
 from ..validation import iso_date, stamp, text
 
@@ -42,11 +43,6 @@ def pdf_bytes(file):
     require(data.startswith(b"%PDF-") and len(data) <= 25 * 1024 * 1024,
             "PDF는 25MB 이하의 유효한 파일이어야 합니다.")
     return data
-
-
-def source_file(db, job):
-    return job["file"] or db.one("SELECT name,base64 FROM document_files WHERE id=%s",
-                                  (job["body"].get("baseRevision"),))
 
 
 def can_read_job(ctx, body):
@@ -145,6 +141,8 @@ def intake_fields(raw, meta):
 def enqueue(ctx):
     permit(ctx)
     db, request = ctx.db, ctx.body
+    received = request.pop("_uploaded_pdf", None) if ctx.path == PATH + "/upload" else None
+    require(ctx.path != PATH + "/upload" or received is not None, "PDF 파일을 선택해 주세요.")
     job_id = identifier(request.get("id"))
     db.one("SELECT pg_advisory_xact_lock(hashtextextended('document-extraction-intake:' || %s,0))", (job_id,))
     receipt = digest(request)
@@ -161,10 +159,10 @@ def enqueue(ctx):
                 "VERSION_CONFLICT", 409)
         logical_id = row["logical_id"]
         meta = db.document_meta(revision)
-        original = db.one("SELECT name,base64 FROM document_files WHERE id=%s", (revision,))
+        original = revision_source(db.db, revision)
         require(original or upload, "저장된 PDF가 없습니다.", "NOT_FOUND", 404)
         open_job = db.one("""SELECT * FROM document_extractions WHERE logical_id=%s
-                             AND body->>'baseRevision'=%s AND file IS NULL
+                             AND body->>'baseRevision'=%s AND file IS NULL AND body->>'uploaded' IS DISTINCT FROM 'true'
                              AND state IN ('queued','extracting','prepared','indexing')
                              ORDER BY updated_at DESC LIMIT 1""",
                           (logical_id, revision)) if not upload else None
@@ -181,17 +179,28 @@ def enqueue(ctx):
         logical_id, original = job_id, None
         require(upload, "PDF 파일을 선택해 주세요.")
     file = None
-    if upload:
+    pdf_hash = None
+    if received:
+        pdf_hash = upload["pdf_hash"]
+    elif upload:
         require(isinstance(upload, dict), "PDF 형식을 확인해 주세요.")
         file = {"name": str(upload.get("name", "document.pdf"))[:200], "base64": upload.get("base64")}
-    pdf_hash = sha256(pdf_bytes(file or original)).hexdigest()
-    base_pdf_hash = sha256(pdf_bytes(original)).hexdigest() if original else None
+    base_pdf_hash = source_digest(original) if original else None
+    reference = pdf_hash
+    if received:
+        store_blob(db.db, received.file, received.size, pdf_hash)
+    elif file:
+        pdf_hash = sha256(pdf_bytes(file)).hexdigest()
+    else:
+        pdf_hash = reference = base_pdf_hash
+        promote_legacy_source(db.db, revision, original, pdf_hash)
     body = {"document": document, "meta": meta, "baseRevision": revision, "pdfSha256": pdf_hash,
             "basePdfSha256": base_pdf_hash, "intake": receipt,
-            "sameSource": not upload or pdf_hash == base_pdf_hash}
-    job = db.one("""INSERT INTO document_extractions(id,logical_id,state,body,file)
-                    VALUES(%s,%s,'queued',%s,%s) RETURNING *""",
-                 (job_id, logical_id, Jsonb(body), Jsonb(file) if file else None))
+            "sameSource": not upload or pdf_hash == base_pdf_hash, "uploaded": bool(upload),
+            "sourceName": (upload or original).get("name") or "document.pdf"}
+    job = db.one("""INSERT INTO document_extractions(id,logical_id,state,body,file,pdf_hash)
+                    VALUES(%s,%s,'queued',%s,%s,%s) RETURNING *""",
+                 (job_id, logical_id, Jsonb(body), Jsonb(file) if file else None, reference))
     db.audit(ctx.user, "change", "PDF 추출 접수", job_id, {"revision": revision})
     return {"job": summary(db, job)}
 
@@ -216,8 +225,9 @@ def detail(ctx):
     if not parts:
         return {"job": summary(ctx.db, job)}
     if parts == ["pdf"]:
-        return Response(pdf_bytes(source_file(ctx.db, job)), media_type="application/pdf",
-                        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+        source = job_source(ctx.db.db, job)
+        require(source, "저장된 PDF가 없습니다.", "NOT_FOUND", 404)
+        return pdf_response(ctx.db.db, source)
     if len(parts) == 2 and parts[0] == "page" and parts[1].isascii() and parts[1].isdigit() and len(parts[1]) <= 4:
         result = job["result"]
         require(result, "PDF 추출이 끝난 뒤 확인해 주세요.")
@@ -245,11 +255,12 @@ def check_source(db, job):
     if revision:
         require(db.document_meta(revision).get("revision") == body["meta"].get("revision"),
                 "문서 정보가 바뀌었습니다.", "VERSION_CONFLICT", 409)
-        if job["file"] and "basePdfSha256" in body:
-            original = db.one("SELECT name,base64 FROM document_files WHERE id=%s", (revision,))
-            current_hash = sha256(pdf_bytes(original)).hexdigest() if original else None
-            require(current_hash == body["basePdfSha256"], "저장된 원본 PDF가 바뀌었습니다.", "VERSION_CONFLICT", 409)
-    require(sha256(pdf_bytes(source_file(db, job))).hexdigest() == body["pdfSha256"],
+        original = revision_source(db.db, revision)
+        current_hash = source_digest(original) if original else None
+        expected = body.get("basePdfSha256", body["pdfSha256"] if not job["file"] else current_hash)
+        require(current_hash == expected, "저장된 원본 PDF가 바뀌었습니다.", "VERSION_CONFLICT", 409)
+    source = job_source(db.db, job)
+    require(source and source_digest(source) == body["pdfSha256"],
             "원본 PDF가 바뀌었습니다.", "VERSION_CONFLICT", 409)
 
 
@@ -336,4 +347,5 @@ def approve(ctx):
 
 GET = {PATH: list_jobs}
 GET_PREFIX = [(PATH + "/", detail)]
-POST = {PATH: enqueue, PATH + "/retry": retry, PATH + "/correct": correct, PATH + "/approve": approve}
+POST = {PATH: enqueue, PATH + "/upload": enqueue, PATH + "/retry": retry,
+        PATH + "/correct": correct, PATH + "/approve": approve}

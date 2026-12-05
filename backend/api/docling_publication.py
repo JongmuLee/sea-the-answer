@@ -36,7 +36,8 @@ def stage(store, job):
     if job["file"]:
         payload["file"] = job["file"]
     key = digest([job["id"], body.get("baseRevision"), body["pdfSha256"], result["pipeline"], chunks])
-    saved = store.save_document(payload, reprocessing_key=key, stage=True)
+    pdf_ref = (body["sourceName"], job["pdf_hash"]) if job.get("pdf_hash") else None
+    saved = store.save_document(payload, reprocessing_key=key, stage=True, pdf_ref=pdf_ref)
     body.update(pendingId=saved["id"], pendingSelection=selection, error=None, failurePhase=None)
     update(store, job, "indexing", body, result)
 
@@ -66,7 +67,7 @@ def finish(store, job):
         body.update(body.pop("pendingSelection"))
         body.pop("pendingId")
         body.update(publishedId=pending, baseRevision=pending, basePdfSha256=body["pdfSha256"],
-                    changedPages=[], meta=store.document_meta(pending), sameSource=True)
+                    changedPages=[], meta=store.document_meta(pending), sameSource=True, uploaded=False)
         store.run("UPDATE document_extractions SET file=NULL WHERE id=%s", (job["id"],))
         update(store, job, "applied", body, result)
 

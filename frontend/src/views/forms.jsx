@@ -99,7 +99,7 @@ export function createForms(model, views) {
               : 'PDF를 선택하면 페이지별 본문을 읽습니다. 추출 결과와 적용 조건을 확인한 뒤 등록하세요.'}</UiText>
           </p>
           <div className={'field'}>
-            <label htmlFor={'document-file'}><UiText>{'PDF 파일 (최대 25MB)'}</UiText></label>
+            <label htmlFor={'document-file'}><UiText>{queuePdf ? 'PDF 파일 (최대 100MB)' : 'PDF 파일 (최대 25MB)'}</UiText></label>
             <input
               id={'document-file'}
               name={'file'}

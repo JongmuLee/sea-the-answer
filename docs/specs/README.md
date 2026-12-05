@@ -1,6 +1,6 @@
 # specs — 구현 계약
 
-- [PDF 등록·재처리 작업](docling-registration.md) — 자동 추출·저장·색인 및 페이지별 누락 처리.
+- [PDF 등록·재처리 작업](docling-registration.md) — 100MB 업로드, 원본 공유, 자동 색인과 페이지별 누락 처리.
 
 - [운항 자료 CSV·ZIP·JSON 등록](operation-data-import.md) — 구현됨. 관리자 업로드·미리보기·기존 테이블 등록·참조 파일 연결.
 

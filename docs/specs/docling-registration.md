@@ -2,6 +2,12 @@
 
 상태 · 구현됨
 
+## 업로드와 원본 보존
+
+`POST /api/document-extractions/upload`의 multipart 요청은 원본 파일 `file`과 JSON 메타데이터 `metadata`를 받는다. 파일의 실제 크기 상한은 104,857,600바이트이며 초과 요청은 413으로 종료한다. PDF를 검사한 뒤 PostgreSQL 내 SHA-256 원본과 추출 작업을 같은 트랜잭션에서 확정한다. 개정 및 작업에서 같은 바이트를 공유하고, 기존 JSON 백업과 Base64 원본도 계속 읽는다. 새 바이너리 원본을 포함하는 백업은 PDF와 메타데이터를 담은 ZIP으로 보관한다.
+
+## 작업과 검색 반영
+
 관리자가 단건·일괄 PDF를 접수하거나 기존 원본의 재처리를 요청하면 CPU 추출, 청크 저장, 두 검색 엔진 색인이 자동으로 진행된다. 원본은 접수 후 관리자에게 즉시 열리고, 청크는 색인 결과가 준비된 뒤 검색에 노출된다.
 
 `/api/document-extractions`는 관리자 전용 목록과 접수 API다. `/api/document-extractions/{id}`는 작업 요약을, `/{id}/page/{number}`는 물리 페이지의 추출 청크·경고·오류·기존 청크를, `/{id}/pdf`는 원본을 돌려준다. `/api/document-extractions/retry`는 추출이나 색인을 다시 시작하고, `/correct`는 구조화 교정을 접수한다. `/approve`는 이전 방식으로 접수한 검토 대기 작업과의 호환에 사용한다.

@@ -6,12 +6,16 @@ import json
 import re
 from pathlib import Path
 from uuid import uuid4
+from zipfile import BadZipFile, ZipFile, is_zipfile
 
 import psycopg
 from psycopg.rows import dict_row
+from psycopg.sql import Identifier, SQL
 from psycopg.types.json import Jsonb
 
 from ..errors import ApiError, require
+from ..pdf_backup import (MANIFEST_LIMIT, check_archive, copy_archive, read_manifest,
+                          referenced_blobs, validate_catalogue, write_archive)
 from ..validation import sha256, stamp, utc_now
 
 BACKUP_TABLES = (
@@ -86,41 +90,54 @@ class BackupStore:
     @staticmethod
     def backup_path(directory: Path, backup_id: str) -> Path:
         require(bool(re.fullmatch(r"[a-f0-9-]{36}", backup_id)), "백업 ID를 확인해 주세요.")
-        return directory / (backup_id + ".json")
+        archive = directory / (backup_id + ".zip")
+        return archive if archive.is_file() else directory / (backup_id + ".json")
 
     def create_backup(self, user: dict, directory: Path, label="수동 백업") -> dict:
         self.permit(user)
         directory.mkdir(parents=True, exist_ok=True)
         tables = {}
-        # One repeatable-read snapshot keeps all tables at the same point in time.
-        with psycopg.connect(self.dsn, row_factory=dict_row, connect_timeout=5) as snapshot_db:
-            snapshot_db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            for table in (*BACKUP_TABLES, "document_extractions"):
-                rows = snapshot_db.execute(f"SELECT * FROM {table}").fetchall()
-                tables[table] = [{key: stamp(value) for key, value in row.items()} for row in rows]
-        payload = {"format": "haedap-workspace", "version": 2, "createdAt": utc_now(),
-                   "label": label, "tables": tables}
-        checksum = sha256(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
         backup_id = str(uuid4())
         temp = directory / (backup_id + ".tmp")
-        temp.write_text(json.dumps({**payload, "checksum": checksum}, ensure_ascii=False), encoding="utf-8")
-        temp.replace(self.backup_path(directory, backup_id))
+        # One repeatable-read snapshot keeps all tables at the same point in time.
+        try:
+            with psycopg.connect(self.dsn, row_factory=dict_row, connect_timeout=5) as snapshot_db:
+                snapshot_db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                for table in (*BACKUP_TABLES, "document_extractions"):
+                    rows = snapshot_db.execute(f"SELECT * FROM {table}").fetchall()
+                    tables[table] = [{key: stamp(value) for key, value in row.items()} for row in rows]
+                files = referenced_blobs(tables)
+                payload = {"format": "haedap-workspace", "version": 3 if files else 2, "createdAt": utc_now(),
+                           "label": label, "tables": tables}
+                if files:
+                    payload["pdfs"] = {row["sha256"]: row["size"] for row in snapshot_db.execute(
+                        "SELECT sha256,size FROM pdf_blobs WHERE sha256=ANY(%s) ORDER BY sha256", (list(files),))}
+                    validate_catalogue(payload)
+                checksum = sha256(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+                snapshot = {**payload, "checksum": checksum}
+                if files:
+                    write_archive(temp, snapshot, snapshot_db)
+                else:
+                    temp.write_text(json.dumps(snapshot, ensure_ascii=False), encoding="utf-8")
+            temp.replace(directory / (backup_id + (".zip" if files else ".json")))
+        finally:
+            temp.unlink(missing_ok=True)
         self.audit(user, "backup", "전체 백업 생성", backup_id, {"label": label})
-        return {"id": backup_id, "createdAt": payload["createdAt"], "version": 2, "label": label}
+        return {"id": backup_id, "createdAt": payload["createdAt"], "version": payload["version"], "label": label}
 
     def list_backups(self, user: dict, directory: Path) -> list[dict]:
         self.permit(user)
         directory.mkdir(parents=True, exist_ok=True)
         result = []
-        for path in directory.glob("*.json"):
-            if not re.fullmatch(r"[a-f0-9-]{36}\.json", path.name):
+        for path in directory.iterdir():
+            if not re.fullmatch(r"[a-f0-9-]{36}\.(?:json|zip)", path.name):
                 continue
             try:
-                payload = json.loads(path.read_text(encoding="utf-8"))
+                payload = self.read_backup(user, directory, path.stem)
                 result.append({"id": path.stem, "createdAt": payload["createdAt"],
                                "version": payload["version"], "label": payload["label"],
                                "counts": {key: len(payload["tables"][key]) for key in ("documents", "operations", "reports")}})
-            except (OSError, KeyError, ValueError, TypeError):
+            except (ApiError, BadZipFile, OSError, KeyError, ValueError, TypeError):
                 pass
         return sorted(result, key=lambda item: item["createdAt"], reverse=True)
 
@@ -128,6 +145,9 @@ class BackupStore:
         self.permit(user)
         path = self.backup_path(directory, backup_id)
         require(path.is_file(), "백업을 찾을 수 없습니다.", "NOT_FOUND", 404)
+        if path.suffix == ".zip":
+            with ZipFile(path) as archive:
+                return read_manifest(archive)
         return json.loads(path.read_text(encoding="utf-8"))
 
     @staticmethod
@@ -135,7 +155,7 @@ class BackupStore:
         require(isinstance(snapshot, dict), "백업 형식을 확인해 주세요.")
         payload = {key: value for key, value in snapshot.items() if key != "checksum"}
         checksum = sha256(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-        require(payload.get("format") == "haedap-workspace" and payload.get("version") == 2
+        require(payload.get("format") == "haedap-workspace" and payload.get("version") in (2, 3)
                 and snapshot.get("checksum") == checksum, "백업 형식 또는 무결성 검사에 실패했습니다.")
         tables = payload.get("tables")
         require(isinstance(tables, dict) and all(isinstance(tables.get(table), list) for table in BACKUP_TABLES),
@@ -143,11 +163,16 @@ class BackupStore:
         require(any(user.get("role") == "admin" and user.get("active") for user in tables["users"]),
                 "활성 관리자 계정이 없습니다.")
         require(isinstance(tables.get("document_extractions", []), list), "PDF 작업 백업 형식을 확인해 주세요.")
+        if payload["version"] == 3:
+            validate_catalogue(payload)
+        else:
+            require(not referenced_blobs(tables), "PDF 원본이 포함된 백업 ZIP이 필요합니다.")
         return payload
 
     def import_backup(self, user: dict, directory: Path, snapshot: dict) -> dict:
         self.permit(user)
         payload = self.validate_backup(snapshot)
+        require(payload["version"] == 2, "PDF 원본이 포함된 백업 ZIP을 가져와 주세요.")
         directory.mkdir(parents=True, exist_ok=True)
         backup_id = str(uuid4())
         temp = directory / (backup_id + ".tmp")
@@ -156,6 +181,31 @@ class BackupStore:
         self.audit(user, "backup", "백업 파일 가져오기", backup_id)
         return {"id": backup_id, "createdAt": payload["createdAt"],
                 "version": 2, "label": payload["label"]}
+
+    def import_backup_file(self, user, directory, upload):
+        self.permit(user)
+        if not is_zipfile(upload):
+            upload.seek(0, 2)
+            require(upload.tell() <= MANIFEST_LIMIT, "기존 백업 JSON이 너무 큽니다.", "BODY_TOO_LARGE", 413)
+            upload.seek(0)
+            try:
+                return self.import_backup(user, directory, json.load(upload))
+            except ValueError as exc:
+                raise ApiError(400, "INVALID_BACKUP", "백업 파일을 읽을 수 없습니다.") from exc
+        with ZipFile(upload) as archive:
+            payload = self.validate_backup(read_manifest(archive))
+            require(payload["version"] == 3, "백업 ZIP 버전을 확인해 주세요.")
+            check_archive(archive, payload)
+        directory.mkdir(parents=True, exist_ok=True)
+        backup_id = str(uuid4())
+        temp = directory / (backup_id + ".tmp")
+        try:
+            copy_archive(upload, temp)
+            temp.replace(directory / (backup_id + ".zip"))
+        finally:
+            temp.unlink(missing_ok=True)
+        self.audit(user, "backup", "백업 파일 가져오기", backup_id)
+        return {"id": backup_id, "createdAt": payload["createdAt"], "version": 3, "label": payload["label"]}
 
     def restore_backup(self, user: dict, directory: Path, payload: dict) -> dict:
         self.permit(user)
@@ -168,20 +218,28 @@ class BackupStore:
         self.run("DELETE FROM document_extractions")
         for table in reversed(BACKUP_TABLES):
             self.run(f"DELETE FROM {table}")
+        self.run("DELETE FROM pdf_blobs")
+        if data["version"] == 3:
+            with ZipFile(self.backup_path(directory, payload["id"])) as archive:
+                check_archive(archive, data, self.db)
         for table in BACKUP_TABLES:
             for row in tables[table]:
                 columns = list(row)
                 placeholders = ",".join("%s" for _ in columns)
                 values = [Jsonb(row[key]) if key in ("body", "sources", "input", "output", "response", "detail", "payload") and isinstance(row[key], (dict, list))
                           else bool(row[key]) if key == "active" else row[key] for key in columns]
-                self.run(f"INSERT INTO {table}({','.join(columns)}) VALUES({placeholders})", tuple(values))
+                statement = SQL("INSERT INTO {}({}) VALUES({})").format(
+                    Identifier(table), SQL(",").join(map(Identifier, columns)), SQL(placeholders))
+                self.run(statement, tuple(values))
         for row in tables.get("document_extractions", []):
             state = "queued" if row["state"] == "extracting" else row["state"]
-            self.run("""INSERT INTO document_extractions(id,logical_id,state,version,body,file,result,updated_at)
-                        VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
+            self.run("""INSERT INTO document_extractions(id,logical_id,state,version,body,file,result,updated_at,pdf_hash)
+                        VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                      (row["id"], row["logical_id"], state, row["version"], Jsonb(row["body"]),
                       Jsonb(row["file"]) if row.get("file") else None,
-                      Jsonb(row["result"]) if row.get("result") else None, row["updated_at"]))
+                      Jsonb(row["result"]) if row.get("result") else None, row["updated_at"], row.get("pdf_hash")))
+        if data["version"] == 2:
+            self.run("SELECT adopt_legacy_pdfs()")
         detail = {"safetyBackup": safety["id"]}
         warnings = []
         if maritime_links is not None:
