@@ -23,7 +23,7 @@ def validate_result(result, source_hash):
     require(type(count) is int and 1 <= count <= 1000 and result["pages"] == list(range(1, count + 1)),
             "전 페이지 추출 결과가 필요합니다.")
     require(result["pipeline"].startswith(tuple(
-        f"docling-structure-v{version}/" for version in (1, 2, 3, 4, 5, 6, 7, 8, "9.1", 10, "10.1", "10.2")
+        f"docling-structure-v{version}/" for version in (1, 2, 3, 4, 5, 6, 7, 8, "9.1", 10, "10.1", "10.2", "10.3")
     )), "지원하지 않는 전처리 버전입니다.")
 
 

@@ -8,7 +8,8 @@ from collections import Counter, OrderedDict, defaultdict
 from time import perf_counter
 
 from api.docling_chunks import complete_formula, damaged, table_chunks
-from api.docling_equations import matches_encoded_symbols, positioned_equation, positioned_term, styled_math_letter
+from api.docling_equations import (matches_encoded_symbols, positioned_equation, positioned_equation_group,
+                                 positioned_term, styled_math_letter)
 from api.rag_preprocessing import preprocess_sections
 
 
@@ -19,6 +20,7 @@ class Glyph:
     baseline: float | None = None
     size: float = 0.
     symbol: str | None = None
+    brace_piece: str | None = None
 
     def inside(self, box):
         left, top, right, bottom = self.box
@@ -837,11 +839,17 @@ def restore_inline_order(glyphs, structured_boxes):
 
 def labelled_prose_rows(item, glyphs, box, rect):
     """Read unruled label–description lists with every source glyph accounted for."""
-    if item.data.num_cols != 2 or len(item.data.grid) < 3:
+    if not 2 <= item.data.num_cols <= 3 or item.data.num_rows < 3:
         return []
+    grid = defaultdict(list)
+    for cell in item.data.table_cells:
+        grid[cell.start_row_offset_idx].append(cell)
     rows, seen = [], set()
-    for row in item.data.grid:
-        if any(cell.column_header or cell.col_span != 1 or cell.row_span != 1 or not cell.bbox for cell in row):
+    for index in range(item.data.num_rows):
+        row = sorted(grid[index], key=lambda cell: cell.start_col_offset_idx)
+        if (len(row) != 2 or row[0].col_span != 1
+                or row[0].end_col_offset_idx != row[1].start_col_offset_idx
+                or any(cell.column_header or cell.row_span != 1 or not cell.bbox for cell in row)):
             return []
         cells = []
         for cell in row:
@@ -857,19 +865,61 @@ def labelled_prose_rows(item, glyphs, box, rect):
         label, description = cells
         if len(re.findall(r'[A-Za-z가-힣]{2,}', description)) < 3:
             return []
-        rows.append((re.sub(r'\s+', '', label), description))
+        rows.append((re.sub(r'\s+', '', label), description, row[0].start_col_offset_idx))
     if seen != {id(g) for g in glyphs if g.text.strip() and g.inside(box)}:
         return []
-    labels = [label for label, _ in rows]
+    labels = [label for label, _, _ in rows]
     if all(re.fullmatch(r'\.?\d{1,3}', label) for label in labels):
-        numbers = [int(label.lstrip('.')) for label in labels]
-        if numbers != list(range(numbers[0], numbers[0] + len(numbers))):
-            return []
-    elif len(set(labels)) != len(labels) or not all(re.fullmatch(
+        previous = {}
+        for label, _, column in rows:
+            number = int(label.lstrip('.'))
+            if column in previous and number != previous[column] + 1:
+                return []
+            previous = {key: value for key, value in previous.items() if key <= column}
+            previous[column] = number
+    elif item.data.num_cols != 2 or len(set(labels)) != len(labels) or not all(re.fullmatch(
         r'[A-Z][A-Z0-9.-]*/[A-Za-z]+\.\d+(?:/[A-Za-z]+\.\d+)*', label
     ) for label in labels):
         return []
-    return [label + ' ' + description for label, description in rows]
+    return ['  '*column + label + ' ' + description for label, description, column in rows]
+
+
+def native_numbered_prose(item, glyphs, rect):
+    """Confirm nested prose when the model's inferred description boxes cut the lines."""
+    if not 2 <= item.data.num_cols <= 3 or item.data.num_rows < 3:
+        return False
+    rows = defaultdict(list)
+    for cell in item.data.table_cells:
+        if cell.column_header or cell.row_span != 1 or not cell.bbox:
+            return False
+        rows[cell.start_row_offset_idx].append(cell)
+    previous, last_y = {}, -1
+    for index in range(item.data.num_rows):
+        cells = sorted(rows[index], key=lambda cell: cell.start_col_offset_idx)
+        if len(cells) != 2:
+            return False
+        marker, description = cells
+        value = re.fullmatch(r"\.(\d{1,3})", marker.text.strip())
+        if not value or len(re.findall(r"[A-Za-z가-힣]{2,}", description.text)) < 3:
+            return False
+        area = rect(marker.bbox)
+        chars = [g for g in glyphs if g.inside(area)]
+        if not chars or any(g.baseline is None for g in chars):
+            return False
+        text = "".join(g.symbol or g.text for g in sorted(chars, key=lambda g: g.box[0]))
+        baseline = chars[0].baseline
+        if text != value[0] or baseline <= last_y + 3 or any(abs(g.baseline-baseline) > 1 for g in chars):
+            return False
+        right = rect(description.bbox)
+        if sum((g.symbol or g.text).isalpha() for g in glyphs
+               if g.baseline is not None and abs(g.baseline-baseline) < 1 and right[0] <= g.box[0] < right[2]) < 6:
+            return False
+        column, number = marker.start_col_offset_idx, int(value[1])
+        if column in previous and number != previous[column] + 1:
+            return False
+        previous = {key: n for key, n in previous.items() if key <= column}
+        previous[column], last_y = number, baseline
+    return True
 
 
 def blank_form_headers(item, glyphs, ruled, rect):
@@ -899,10 +949,17 @@ def blank_form_headers(item, glyphs, ruled, rect):
 
 
 def has_table_caption(source):
+    previous = ""
     for line in source.splitlines():
         match = re.match(r'^\s*(?:표|table)\s*\d+(?:[.-]\d+)*(.*)$', line, re.I)
-        if match and not re.fullmatch(r'\s*[)\];,.]+\s*(?:and|or)?\s*', match[1], re.I):
-            return True
+        reference = re.search(r'\b(?:in|see|under|from|to|of|per)\s*$', previous, re.I)
+        if match and not reference:
+            tail = match[1]
+            list_reference = re.match(r"\s+(?:(?:and|or)\s+table\s+\d|of\s+(?:the|this|appendix)\b)", tail, re.I)
+            if not list_reference and not re.fullmatch(r'\s*[)\];,.]+\s*(?:and|or)?\s*', tail, re.I):
+                return True
+        if line.strip():
+            previous = line
     return False
 
 
@@ -986,9 +1043,9 @@ def prepare_numbered_grids(page, fonts, tables):
 
 def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, event=None, verified_grids=None,
                   verified_regions=None):
-    from docling_tables import (nearby_caption, numeric_grid_chunks, panel_chunks, recover_headers,
-                                ruled_header_chunks, table_note_start)
-    from pypdfium2.raw import FPDF_PAGEOBJ_PATH
+    from docling_tables import (blank_measurement_rows, nearby_caption, numeric_grid_chunks, panel_chunks,
+                                recover_headers, ruled_clause_rows, ruled_glossary, ruled_header_chunks, table_note_start)
+    from pypdfium2.raw import FPDF_PAGEOBJ_IMAGE, FPDF_PAGEOBJ_PATH
 
     heading = f"페이지 {number}"
     review, errors = set(), set()
@@ -998,14 +1055,16 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
         reader.times["chunking"] += perf_counter() - start
         return result
 
-    items = [item for item, _ in doc.iterate_items() if item.label.value in ("table", "formula")
-             and any(p.page_no == number for p in item.prov)]
+    page_items = [item for item, _ in doc.iterate_items() if any(p.page_no == number for p in item.prov)]
+    items = [item for item in page_items if item.label.value in ("table", "formula")]
     has_table = any(item.label.value == "table" for item in items)
     if verified_grids is not None and not has_table:
         raise UnverifiedRuledTables()
-    if not has_table and has_table_caption(source):
+    if not has_table and has_table_caption(source) and not (
+        any(item.label.value == "document_index" for item in page_items) and len(re.findall(r"\.{4,}\s*\d+", source)) >= 3
+    ):
         review.add("CHECK_UNRECOVERED_TABLE_STRUCTURE")
-    if not items and not damaged(source):
+    if not items and not damaged(source) and not review:
         return prose(source), review | {"CHECK_NATIVE_READING_ORDER"}, errors
 
     height = page.get_height()
@@ -1106,6 +1165,34 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
     def rect(bbox):
         box = bbox.to_top_left_origin(page_height=height)
         return box.l, box.t, box.r, box.b
+
+    def numbered_grid(table):
+        box = table.bbox
+        caption = nearby_caption(box, glyphs, native_cell_text)
+        if not caption:
+            return None
+        figures = []
+        for image in page.get_objects(filter=[FPDF_PAGEOBJ_IMAGE], max_depth=2):
+            x0, y0, x1, y1 = image.get_bounds()
+            figure = (x0, height-y1, x1, height-y0)
+            if figure[0] < box[2] and figure[2] > box[0] and figure[1] < box[3] and figure[3] > box[1]:
+                figures.append(figure)
+        missing = []
+
+        def render(chars):
+            value = positioned_cell_text(chars)
+            if value and "=" in value and re.search(r"[∏∑√∫⁰¹²³⁴⁵⁶⁷⁸⁹]|\^(?!\{\(\d+\)\})", value):
+                if native := native_dimension_lines(chars):
+                    return r"\(" + native + r"\)"
+                if not re.search(r"\b(?:Note|비고)\b", value, re.I):
+                    return ""
+            return value
+
+        chars = [g for g in glyphs if g.text.strip() and g.inside(box)]
+        parts = ruled_header_chunks(table, caption, chars, render, allow_flat=True, missing=missing, figures=figures)
+        if parts:
+            return (box, [{"page": number, "heading": caption[:200], "text": part} for part in parts]), missing
+        return None
 
     def formula_text(item, chars):
         value = original_formulas.get(item.self_ref) or ("" if has_korean(chars) else recognize(chars, allow_linear=False))
@@ -1233,7 +1320,8 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
         if item.label.value == "formula" and selected and not has_korean(selected):
             rules = [r for r in fraction_rules if area[0]-1 <= r[0] < r[2] <= area[2]+1
                      and area[1] <= r[1] <= r[3] <= area[3]]
-            if value := native_expression(selected, allow_linear=False) or positioned_equation(selected, rules):
+            if value := (native_expression(selected, allow_linear=False) or positioned_equation(selected, rules)
+                         or positioned_equation_group(selected)):
                 original_formulas[item.self_ref] = value
             else:
                 recognize(selected, collect=True, allow_linear=False)
@@ -1248,6 +1336,17 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
     flush()
 
     regions, embedded_formulas = [], set()
+    if not has_table and review and ruled:
+        physical = [numbered_grid(table) for table in ruled()]
+        if physical and all(physical):
+            for region, missing in physical:
+                regions.append(region)
+                confirmed_regions.append(region)
+                if missing:
+                    errors.add("TABLE_UNVERIFIED_CELLS")
+            review.discard("CHECK_UNRECOVERED_TABLE_STRUCTURE")
+            review.add("CHECK_TABLE_CELLS_AND_UNITS")
+
     for item in sorted(items, key=lambda item: item.label.value == "formula"):
         if item.self_ref in embedded_formulas:
             continue
@@ -1257,6 +1356,13 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
         box = rect(item.prov[0].bbox)
         contained = [g for g in glyphs if g.text.strip() and g.inside(box)]
         if not contained:
+            if (item.label.value == "table" and not item.data.table_cells
+                    and any(picture.label.value == "picture" and any(
+                        outer[0]-1 <= box[0] < box[2] <= outer[2]+1
+                        and outer[1]-1 <= box[1] < box[3] <= outer[3]+1
+                        for p in picture.prov if p.page_no == number for outer in [rect(p.bbox)]
+                    ) for picture in page_items)):
+                continue
             flag_region(item, box, "UNANCHORED_STRUCTURE")
             continue
         if item.label.value == "formula":
@@ -1275,6 +1381,43 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
                 confirmed_regions.append(region)
                 continue
             label = item.caption_text(doc).strip() or nearby_caption(box, glyphs, native_cell_text) or heading
+            physical = [t for t in ruled() if max(abs(a-b) for a, b in zip(t.bbox, box)) <= 10] if ruled else []
+            if len(physical) == 1:
+                table = physical[0]
+                chars = [g for g in glyphs if g.text.strip() and g.inside(table.bbox)]
+                rows = ruled_glossary(table, label, chars, positioned_cell_text)
+                if not rows and any(len({cell for cell in row.cells if cell}) == 1 for row in table.rows):
+                    rows = blank_measurement_rows(table, chars, positioned_cell_text)
+                if rows:
+                    region = (table.bbox, prose(label + "\n" + "\n".join(rows)))
+                    regions.append(region)
+                    confirmed_regions.append(region)
+                    continue
+            if len(physical) == 1 and not any(c.column_header for c in item.data.table_cells):
+                table = physical[0]
+                chars = [g for g in glyphs if g.text.strip() and g.inside(table.bbox)]
+                clauses, skipped = ruled_clause_rows(table, chars, positioned_cell_text)
+                if clauses:
+                    region = (table.bbox, prose("\n\n".join(clauses)))
+                    regions.append(region)
+                    confirmed_regions.append(region)
+                    if skipped:
+                        flag_region(item, table.bbox, "TABLE_UNVERIFIED_CELLS")
+                    continue
+            if len(physical) == 1 and (item.data.num_rows <= 1 or any(
+                damaged(g.text) and not g.symbol for g in contained
+            ) or any(
+                cell.bbox and (chars := [g for g in contained if g.inside(rect(cell.bbox))])
+                and any(damaged(g.text) for g in chars) and not positioned_cell_text(chars)
+                for cell in item.data.table_cells
+            )):
+                if recovered := numbered_grid(physical[0]):
+                    region, missing = recovered
+                    regions.append(region)
+                    confirmed_regions.append(region)
+                    if missing:
+                        flag_region(item, region[0], "TABLE_UNVERIFIED_CELLS")
+                    continue
             if damaged(label):
                 captions = []
                 for ref in item.captions:
@@ -1358,6 +1501,9 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
                     regions.append(region)
                     confirmed_regions.append(region)
                     continue
+                if (str(exc) == 'MISSING_TABLE_HEADERS' and not matched
+                        and native_numbered_prose(item, contained, rect)):
+                    continue
                 if str(exc) == 'NO_TABLE_BODY' and ruled and (form := blank_form_headers(item, glyphs, ruled, rect)):
                     area, fields = form
                     region = (area, [{'page': number, 'heading': label[:200], 'text': label + '\n' + fields}])
@@ -1381,8 +1527,9 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
             for other in (rect(table.prov[0].bbox) for table in items if table.label.value == "table")
         ):
             confirmed_regions.append(region)
-    ordered, ambiguous = restore_inline_order(glyphs, [rect(p.bbox) for item in items for p in item.prov
-                                                       if p.page_no == number])
+    protected = [rect(p.bbox) for item in page_items if item.label.value in ("table", "formula", "picture", "code")
+                 for p in item.prov if p.page_no == number]
+    ordered, ambiguous = restore_inline_order(glyphs, protected)
     if ambiguous:
         errors.add("UNPLACED_INLINE_SYMBOL")
     try:

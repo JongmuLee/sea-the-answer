@@ -74,7 +74,7 @@ def extract(db, job, models, device="cpu"):
           f"peak_cuda_mib={result['peak_cuda_mib']}", flush=True)
     if page:
         previous = job["result"]
-        prior_pipeline = re.sub(r"^docling-structure-v10(?:\.1)?/", "docling-structure-v10.2/", previous["pipeline"])
+        prior_pipeline = re.sub(r"^docling-structure-v10(?:\.[12])?/", "docling-structure-v10.3/", previous["pipeline"])
         if prior_pipeline != result["pipeline"] or previous["page_count"] != result["page_count"]:
             raise ValueError("PIPELINE_CHANGED")
         previous["chunks"] = sorted([c for c in previous["chunks"] if c["page"] != page] + result["chunks"],

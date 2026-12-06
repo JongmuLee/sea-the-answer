@@ -27,7 +27,7 @@ from docling_source import pdf_digest, pdf_input, size_and_header
 
 
 def pipeline_version():
-    return "docling-structure-v10.2/" + version("docling") + "/" + version("docling-core")
+    return "docling-structure-v10.3/" + version("docling") + "/" + version("docling-core")
 
 
 def page_group(pending, number, size):

@@ -24,6 +24,7 @@ const warningLabels = {
   INVALID_SEARCH_CHUNK: '깨진 문자 또는 저장할 수 없는 청크를 제외했습니다.',
   UNMAPPED_GLYPH: '원본의 일부 문자를 확인할 수 없습니다.',
   UNPLACED_INLINE_SYMBOL: '본문 기호를 원래 문장에 연결하지 못했습니다.',
+  TABLE_UNVERIFIED_CELLS: '표에서 확인 가능한 부분을 저장했습니다. 나머지 셀과 도해는 원본을 확인하세요.',
   INCOMPLETE_FORMULA: '수식 구조를 확인할 수 없습니다.',
   FORMULA_SOURCE_MISMATCH: '수식의 문자나 값이 원본과 일치하지 않습니다.',
   FORMULA_UNIT_LOSS: '수식에 포함된 단위를 확인할 수 없습니다.',

@@ -5,7 +5,7 @@ from api.docling_chunks import damaged, pack_table
 
 
 def table_note_start(value):
-    return re.match(r"^(?:\(\s*비\s*고\s*\)|비\s*고(?=\s|$)|Notes?\b)", value.strip(), re.I)
+    return re.match(r"^(?:\(\s*비\s*고\s*\)|비\s*고(?=\s|$)|Notes?\b)", value.strip().lstrip("\\"), re.I)
 
 
 def numeric_grid_chunks(table, caption):
@@ -22,7 +22,7 @@ def numeric_grid_chunks(table, caption):
     return pack_table(caption, labels, [[value.strip() for value in row] for row in body])
 
 
-def ruled_header_chunks(table, caption, glyphs, render, *, allow_flat=False):
+def ruled_header_chunks(table, caption, glyphs, render, *, allow_flat=False, missing=None, figures=()):
     """Read a physical grid with merged headings and an optional ruled note."""
     if not caption or len(table.rows) < 4:
         return None
@@ -45,11 +45,23 @@ def ruled_header_chunks(table, caption, glyphs, render, *, allow_flat=False):
         if len(owners) != 1:
             return None
         selected[owners[0]].append(glyph)
-    values = {box: render(chars) if chars else "" for box, chars in selected.items()}
-    if any(chars and not values[box] for box, chars in selected.items()):
+    illustrated = set()
+    for figure in figures:
+        owners = [box for box in table.cells if all(box[i]-.8 <= figure[i] for i in (0, 1))
+                  and all(figure[i] <= box[i]+.8 for i in (2, 3))]
+        if len(owners) != 1:
+            return None
+        illustrated.add(owners[0])
+    values = {box: render(chars) if chars else "" for box, chars in selected.items() if box not in illustrated}
+    unreadable = {box for box, value in values.items() if selected[box] and not value}
+    if (missing is None and (unreadable or illustrated)
+            or any(box[1] < body_top for box in unreadable | illustrated)):
         return None
+    for box in illustrated:
+        remaining = [g for g in selected[box] if not any(g.inside(figure) for figure in figures)]
+        values[box] = "\n".join(filter(None, [render(remaining) if remaining else "", "그림 · 원본 참조"]))
     note = values[note_box] if note_box else ""
-    if note_box and not table_note_start(note):
+    if note_box and note_box not in unreadable and not table_note_start(note):
         # A checklist can have one column with all rows spanning its width.
         if len(xs) != 2:
             return None
@@ -79,16 +91,99 @@ def ruled_header_chunks(table, caption, glyphs, render, *, allow_flat=False):
         return values[box].replace("|", r"\|").replace("\n", "<br>")
 
     headers = [row for y, row in grid if top <= y < body_top]
-    rows = [row for y, row in grid if y >= body_top]
+    rows = [row for y, row in grid if y >= body_top and unreadable.isdisjoint(row)]
     if not headers or not rows:
         return None
     labels = [" / ".join(cell(box) for box in dict.fromkeys(column) if values[box])
               for column in zip(*headers)]
     if not all(labels):
         return None
+    if missing is not None:
+        missing.extend(sorted(unreadable | illustrated))
     # A single physical value spanning sibling columns applies to each column.
     prefix = caption + "\n" + note if note else caption
     return pack_table(prefix, labels, [[cell(box) for box in row] for row in rows])
+
+
+def ruled_clause_rows(table, glyphs, render):
+    """Recover physically paired section labels and prose in a two-column grid."""
+    if len(table.columns) != 2 or len(table.rows) < 3:
+        return [], 0
+    output, skipped, anchored = [], 0, 0
+    for left, right in (row.cells for row in table.rows):
+        if left is None or right is None or left[1::2] != right[1::2]:
+            return [], 0
+        a, b = ([g for g in glyphs if g.inside(box)] for box in (left, right))
+        label = " ".join(render(a).split()) if a else ""
+        if a:
+            if not re.fullmatch(r"(?:\d+(?:\.\d+)+|Appendix\s+(?:[IVX]+|\d+))(?:\s+[A-Za-z][^\n]*)?", label):
+                return [], 0
+            anchored += 1
+        description = render(b) if b else ""
+        if b and (not description or re.search(r"[=≈±≤≥∑∫√\\\U0001d400-\U0001d7ff]", description)
+                  or len(re.findall(r"[A-Za-z]{2,}", description)) < 2):
+            skipped += 1
+            continue
+        if label or description:
+            output.append("\n".join(filter(None, (label, description))))
+    return (output, skipped) if anchored and output else ([], 0)
+
+
+def ruled_glossary(table, caption, glyphs, render):
+    """Keep term–definition pairs and actual section titles without invented headers."""
+    if len(table.columns) != 2 or not re.search(r"\b(?:abbreviations|glossary|symbols)\b", caption, re.I):
+        return []
+    output, pairs = [], 0
+    for row in table.rows:
+        values = [render([g for g in glyphs if g.inside(box)]) if box else "" for box in row.cells]
+        key, description = values
+        if not (key or description):
+            if any(g.inside(box) for box in row.cells if box for g in glyphs):
+                return []
+            continue
+        if key and row.cells[1] is None:
+            output.append(key)
+        elif (key and description and len(key.split()) <= 4 and len(description.split()) >= 1
+              and not re.search(r"[=<>∫∑]", description)):
+            output.append(key + " — " + description)
+            pairs += 1
+        else:
+            return []
+    return output if pairs >= 3 else []
+
+
+def blank_measurement_rows(table, glyphs, render):
+    """Keep printed labels and units in blank reporting forms with merged panels."""
+    if len(table.columns) < 3 or len(table.rows) < 5:
+        return []
+    units = re.compile(r"(?:%|ppmC?|kPa|kW|Nm|rpm|°[CF]|g/g (?:total )?fuel|% \(of the mass of [^\d]+\))", re.I)
+    fields = re.compile(r"(?:Manufacturer|Model|Measurement ranges|Calibration|Span gas conc\.|"
+                        r"Deviation of calibration|Before measurement|After measurement)", re.I)
+    selected = {box: [] for box in table.cells}
+    for glyph in glyphs:
+        owners = [box for box in table.cells if glyph.inside(box)]
+        if len(owners) != 1:
+            return []
+        selected[owners[0]].append(glyph)
+    values = {box: " ".join(render(chars).split()) if chars else "" for box, chars in selected.items()}
+    if any(chars and not values[box] for box, chars in selected.items()):
+        return []
+    rows, printed_units, empty_fields = [], 0, 0
+    for row in table.rows:
+        first, *remaining = row.cells
+        label = values.get(first, "")
+        names = [values[box] for box in remaining if box and values[box]]
+        if names and all(units.fullmatch(value) for value in names) and label:
+            rows.append(label + " — " + " / ".join(dict.fromkeys(names)))
+            printed_units += 1
+        elif names and all(fields.fullmatch(value) for value in names):
+            rows.append(" / ".join(filter(None, [label, *names])))
+        elif names:
+            return []
+        elif label:
+            rows.append(label)
+        empty_fields += sum(bool(box) and not values[box] for box in remaining)
+    return rows if printed_units >= 2 and empty_fields >= 4 else []
 
 
 def nearby_caption(box, glyphs, render):

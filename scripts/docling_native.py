@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 
 from api.docling_chunks import damaged
-from api.docling_equations import adobe_symbol
+from api.docling_equations import adobe_brace_piece, adobe_symbol
 
 
 def simple_text_page(page, layer, source):
@@ -174,19 +174,20 @@ def metrics(layer, index, text, fonts, height):
     import pypdfium2.raw as raw
     x, y = ctypes.c_double(), ctypes.c_double()
     if not raw.FPDFText_GetCharOrigin(layer, index, ctypes.byref(x), ctypes.byref(y)):
-        return None, 0, None
-    mapped = None
+        return None, 0, None, None
+    mapped = brace = None
     if len(text) == 1 and 0xE000 <= ord(text) <= 0xF8FF:
         name, flags = ctypes.create_string_buffer(256), ctypes.c_int()
         size = raw.FPDFText_GetFontInfo(layer, index, name, len(name), ctypes.byref(flags))
         if 0 < size <= len(name):
             family = name.value.decode("ascii", "replace")
             mapped = (fonts or {}).get(family, {}).get(text) or adobe_symbol(text, family)
+            brace = adobe_brace_piece(text, family)
             if text == "\uf09e" and re.fullmatch(r"(?:[A-Z]{6}\+)?Wingdings(?:-Regular)?", family, re.I):
                 mapped = "•"
     matrix = raw.FS_MATRIX()
     # Italic horizontal text can have nonzero c (shear). The baseline is (a,b).
     if (not raw.FPDFText_GetMatrix(layer, index, ctypes.byref(matrix))
             or matrix.a <= 0 or matrix.d <= 0 or abs(matrix.b) > .001 * matrix.a):
-        return None, 0, None
-    return height-y.value, raw.FPDFText_GetFontSize(layer, index), mapped
+        return None, 0, None, None
+    return height-y.value, raw.FPDFText_GetFontSize(layer, index), mapped, brace

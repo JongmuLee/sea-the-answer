@@ -8,7 +8,7 @@ from docling_tables import table_note_start
 from docling_source import pdf_input
 
 
-UNSAFE = re.compile(r"[=≈±≤≥∑∫√^{}\\]|[\u0000\u2200-\u22ff]|\(cid:\d+\)|\b[A-Za-z]\s*/\s*[A-Za-z]\b")
+UNSAFE = re.compile(r"[=≈±≤≥∑∫√^{}\\]|[\u0000\u2200-\u22ff\U0001d400-\U0001d7ff]|\(cid:\d+\)|\b[A-Za-z]\s*/\s*[A-Za-z]\b")
 
 
 def overlaps(line, box):
@@ -45,7 +45,35 @@ def note_paragraphs(lines):
     return groups
 
 
+def pdfium_lines(page):
+    """Keep original text lines and geometry when a PDF stores text in forms."""
+    from docling_math import bounds, positioned_glyphs
+
+    lines, group, pieces = [], [], []
+
+    def finish():
+        if group:
+            x0, top, x1, bottom = bounds(group)
+            chars = [{"text": g.symbol or g.text, "x0": g.box[0], "x1": g.box[2]} for g in group]
+            lines.append({"text": "".join(pieces), "x0": x0, "x1": x1, "top": top, "bottom": bottom,
+                          "chars": chars})
+        group.clear()
+        pieces.clear()
+
+    for glyph in positioned_glyphs(page, {}):
+        if glyph.text in ("\r", "\n"):
+            finish()
+        else:
+            pieces.append(glyph.symbol or glyph.text)
+            if glyph.text.strip():
+                group.append(glyph)
+    finish()
+    return lines
+
+
 def salvage(pdf, number, layout=None, *, text_only_error=False, verified_regions=(), unresolved_table=False):
+    from contextlib import closing
+    from pypdfium2 import PdfDocument
     import pdfplumber
     from pdfminer.pdfexceptions import PDFException
 
@@ -55,13 +83,18 @@ def salvage(pdf, number, layout=None, *, text_only_error=False, verified_regions
             if page.rotation:
                 return []
             lines = [normalize_line(line) for line in page.extract_text_lines()]
+            with PdfDocument(pdf_input(pdf)) as native, closing(native[number-1]) as physical:
+                alternate = pdfium_lines(physical)
+            if sum(len(line["text"]) for line in alternate) > 1.2 * sum(len(line["text"]) for line in lines):
+                lines = alternate
             tables = [table for table in page.find_tables() if len(table.columns) > 1]
             table_boxes, object_boxes, text_boxes = [table.bbox for table in tables], [], []
             pictures = []
             if layout:
                 for item, _ in layout.iterate_items():
                     label = item.label.value
-                    if label in {"table", "formula", "picture", "code", "text", "paragraph", "list_item", "footnote"}:
+                    prose_labels = {"text", "paragraph", "list_item", "footnote", "section_header", "title", "caption"}
+                    if label in {"table", "formula", "picture", "code"} | prose_labels:
                         for region in item.prov:
                             if region.page_no != number:
                                 continue
@@ -72,7 +105,7 @@ def salvage(pdf, number, layout=None, *, text_only_error=False, verified_regions
                             if label == "picture" and any(all(abs(a-b) <= 3 for a, b in zip(bounds, table.bbox))
                                                           for table in tables):
                                 continue
-                            if label in {"text", "paragraph", "list_item", "footnote"}:
+                            if label in prose_labels:
                                 text_boxes.append(bounds)
                             else:
                                 (table_boxes if label == "table" else object_boxes).append(bounds)

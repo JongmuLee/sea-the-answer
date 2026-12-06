@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from api.docling_chunks import damaged, pack_table, reviewed_chunks
-from api.docling_equations import adobe_symbol, positioned_equation
+from api.docling_equations import adobe_symbol, positioned_equation, positioned_equation_group
 from api.errors import ApiError
 from api.store.documents import DocumentStore
 from scripts.reprocess_document import inspect
@@ -27,6 +27,8 @@ def test_pdfium_restores_supplementary_operands_at_their_source_positions(monkey
         glyphs = docling_math.positioned_glyphs(page, {})
     equation = [g for g in glyphs if g.text.strip() and g.inside((211, 256, 390, 271))]
     assert positioned_equation(equation, []) == r"M=FC_{j}\times C_{Fj}\tag{2}"
+    transport = [g for g in glyphs if g.text.strip() and g.inside((205.75, 573.89, 389.48, 584.06))]
+    assert positioned_equation(transport, []) == r"W_{s}=C\times D_{t}\tag{3}"
     assert sum(g.text == "•" for g in glyphs) == 4
 
 
@@ -48,8 +50,47 @@ def test_late_painted_variables_stay_with_their_g1_definitions(monkeypatch):
 
 def test_a_trailing_table_reference_does_not_signal_a_missing_table():
     assert not docling_math.has_table_caption("as indicated in\ntable 4); and")
+    assert not docling_math.has_table_caption("as defined in\nTable 161.12(c) (VTS and VMRS Centers)")
+    assert not docling_math.has_table_caption("the requirements of section 1.3 and\ntable 3 or table 4 of appendix IV")
     assert docling_math.has_table_caption("table 4: CII values")
     assert docling_math.has_table_caption("표 2.2.23-1 용접기량자격의 자세")
+
+
+def test_raised_negative_index_and_grouped_equations_match_source(monkeypatch):
+    from pypdfium2 import PdfDocument
+
+    monkeypatch.syspath_prepend(str(Path(docling_math.__file__).parent))
+    documents = Path(__file__).resolve().parents[1] / "knowledge/documents"
+
+    def glyphs(file, index):
+        with PdfDocument(documents / file) as source, closing(source[index]) as page:
+            return [g for g in docling_math.positioned_glyphs(page, {}) if g.text.strip()]
+
+    g2 = glyphs("MEPC.353(78).pdf", 2)
+    region = [g for g in g2 if g.inside((185.83, 588.73, 456.36, 602.89))]
+    assert positioned_equation(region, []) == r"𝑪𝑰𝑰_{𝒓𝒆𝒇}=𝒂𝑪𝒂𝒑𝒂𝒄𝒊𝒕𝒚^{-𝒄}\tag{1}"
+
+    g4 = glyphs("MEPC.354(78).pdf", 4)
+    first = [g for g in g4 if g.inside((233.35, 422.95, 455.99, 489.94))]
+    second = [g for g in g4 if g.inside((197.86, 564.29, 461.75, 622.77))]
+    assert r"d_{3}=\hat{δ}^{(0.65)}-\hat{δ}^{(0.50)}" in positioned_equation_group(first)
+    assert r"exp(d_{4})" in positioned_equation_group(second)
+    assert not positioned_equation_group([g for g in first if g.brace_piece != "middle"])
+
+
+def test_parallel_fraction_bars_keep_operands_and_printed_equation_number(monkeypatch):
+    from pypdfium2 import PdfDocument
+
+    monkeypatch.syspath_prepend(str(Path(docling_math.__file__).parent))
+    path = (Path(__file__).resolve().parents[1] / "knowledge/documents" /
+            "MEPC 84-16-Add.1 - Report Of The Marine Environment Protection Committee On Its Eighty-Fourth Session (Secretariat).pdf")
+    with PdfDocument(path) as source, closing(source[103]) as page:
+        area = (157.1, 123.91, 413.73, 150.79)
+        glyphs = [g for g in docling_math.positioned_glyphs(page, {}) if g.text.strip() and g.inside(area)]
+    bars = [(313.2, 137.4, 346.0, 138.1), (359.1, 137.4, 391.9, 138.1)]
+    latex = positioned_equation(glyphs, bars)
+    assert r"\frac{c_{COd}}{18,522}+\frac{c_{HCw}}{17,355}\tag{3}" in latex
+    assert not positioned_equation(glyphs, bars[:1])
 
 
 def test_numeric_grid_uses_source_row_values_and_requires_textual_headers():
