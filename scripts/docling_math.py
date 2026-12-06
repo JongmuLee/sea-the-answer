@@ -7,7 +7,8 @@ import re
 from collections import OrderedDict
 from time import perf_counter
 
-from api.docling_chunks import damaged, table_chunks
+from api.docling_chunks import complete_formula, damaged, table_chunks
+from api.docling_equations import matches_encoded_symbols, positioned_equation, positioned_term, styled_math_letter
 from api.rag_preprocessing import preprocess_sections
 
 
@@ -32,14 +33,38 @@ def bounds(glyphs):
 
 def positioned_glyphs(page, fonts):
     from docling_native import metrics
+    from pypdfium2.raw import FPDFText_GetUnicode
 
     height = page.get_height()
     glyphs = []
     with closing(page.get_textpage()) as layer:
+        trailing_surrogate = None
         for i in range(layer.count_chars()):
+            if i == trailing_surrogate:
+                continue
             char = layer.get_text_range(i, 1)
             l, b, r, t = layer.get_charbox(i)
+            if not char:
+                code = FPDFText_GetUnicode(layer, i)
+                if 0x10000 <= code <= 0x10FFFF:
+                    char = chr(code)
+                elif 0xD800 <= code <= 0xDBFF and i+1 < layer.count_chars():
+                    low = FPDFText_GetUnicode(layer, i+1)
+                    if 0xDC00 <= low <= 0xDFFF and layer.get_charbox(i+1) == (l, b, r, t):
+                        char = chr(0x10000 + (code-0xD800)*1024 + low-0xDC00)
+                        trailing_surrogate = i+1
+                if not char and 0xD800 <= code <= 0xDFFF:
+                    char = "\ufffd"
             glyphs.append(Glyph(char, (l, height-t, r, height-b), *metrics(layer, i, char, fonts, height)))
+    visible = [g for g in glyphs if g.text.strip()]
+    for glyph in visible:
+        if glyph.symbol != "•":
+            continue
+        line = [g for g in visible if g.baseline is not None and glyph.baseline is not None
+                and abs(g.baseline-glyph.baseline) <= glyph.size*.25]
+        if len(line) > 1 and min(g.box[0] for g in line) == glyph.box[0]:
+            glyph.text = "•"
+        glyph.symbol = None
     return glyphs
 
 
@@ -543,6 +568,11 @@ def join_math_glyphs(glyphs):
     spaces = []
 
     def finish():
+        if any(styled_math_letter(g.text) for g in run):
+            if term := positioned_term(run):
+                result.append(Glyph(r"\(" + term + r"\)", bounds(run)))
+                run.clear()
+                return
         if run and result and re.fullmatch("[A-Za-z]", result[-1].text):
             base = result[-1]
             value = linear_math([base,*run])
@@ -566,7 +596,8 @@ def join_math_glyphs(glyphs):
         if run and not glyph.text.strip():
             spaces.append(glyph)
             continue
-        if run and damaged(glyph.text):
+        math_letter = styled_math_letter(glyph.text)
+        if run and (damaged(glyph.text) or math_letter):
             a, b = run[-1].box, glyph.box
             height = max(a[3] - a[1], b[3] - b[1])
             if (a[0] <= b[0] <= a[2] + height * .45
@@ -577,7 +608,7 @@ def join_math_glyphs(glyphs):
         finish()
         result.extend(spaces)
         spaces.clear()
-        if damaged(glyph.text):
+        if damaged(glyph.text) or math_letter:
             run.append(glyph)
         else:
             result.append(glyph)
@@ -807,8 +838,11 @@ def prepare_numbered_grids(page, fonts, tables):
     return glyphs, grids
 
 
-def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, event=None, verified_grids=None):
-    from docling_tables import nearby_caption, panel_chunks, recover_headers, ruled_header_chunks, table_note_start
+def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, event=None, verified_grids=None,
+                  verified_regions=None):
+    from docling_tables import (nearby_caption, numeric_grid_chunks, panel_chunks, recover_headers,
+                                ruled_header_chunks, table_note_start)
+    from pypdfium2.raw import FPDF_PAGEOBJ_PATH
 
     heading = f"페이지 {number}"
     review, errors = set(), set()
@@ -820,15 +854,25 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
 
     items = [item for item, _ in doc.iterate_items() if item.label.value in ("table", "formula")
              and any(p.page_no == number for p in item.prov)]
-    if verified_grids is not None and not any(item.label.value == "table" for item in items):
+    has_table = any(item.label.value == "table" for item in items)
+    if verified_grids is not None and not has_table:
         raise UnverifiedRuledTables()
+    if not has_table and re.search(r"^\s*(?:표|table)\s*\d", source, re.I | re.M):
+        review.add("CHECK_UNRECOVERED_TABLE_STRUCTURE")
     if not items and not damaged(source):
-        if re.search(r"^\s*(?:표|table)\s*\d", source, re.I | re.M):
-            review.add("CHECK_UNRECOVERED_TABLE_STRUCTURE")
         return prose(source), review | {"CHECK_NATIVE_READING_ORDER"}, errors
 
     height = page.get_height()
     glyphs = positioned_glyphs(page, fonts) if verified_grids is None else verified_grids[0]
+    fraction_rules = []
+    if any(item.label.value == "formula" for item in items):
+        for obj in page.get_objects(max_depth=2):
+            if obj.type == FPDF_PAGEOBJ_PATH:
+                left, bottom, right, top = obj.get_bounds()
+                if 5 <= right-left <= 160 and 0 <= top-bottom <= min(1.6, (right-left)/8):
+                    fraction_rules.append((left, height-top, right, height-bottom))
+    original_formulas = {}
+    confirmed_regions = []
 
     images, cache = {}, {}
     pending = {}
@@ -918,12 +962,15 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
         return box.l, box.t, box.r, box.b
 
     def formula_text(item, chars):
-        value = "" if has_korean(chars) else recognize(chars, allow_linear=False)
-        if not value:
+        value = original_formulas.get(item.self_ref) or ("" if has_korean(chars) else recognize(chars, allow_linear=False))
+        if not complete_formula(value):
             if event:
                 event("formula_unresolved", scope=item.self_ref, code="INCOMPLETE_FORMULA",
                       bounds=[round(x, 2) for x in rect(item.prov[0].bbox)])
             errors.add("INCOMPLETE_FORMULA")
+            return ""
+        if item.self_ref not in original_formulas and not matches_encoded_symbols(value, chars):
+            flag_region(item, rect(item.prov[0].bbox), "FORMULA_SOURCE_MISMATCH")
             return ""
         units = re.findall(r"(?<![A-Za-z])(?:mm|MPa|kPa|kN)(?![A-Za-z])", "".join(g.text for g in chars))
         if any(unit not in re.sub(r"\s+", "", value) for unit in units):
@@ -994,7 +1041,10 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
         table = candidates[0]
         numbered = nearby_caption(table.bbox, glyphs, native_cell_text)
         label = numbered or item.caption_text(doc).strip() or heading
-        if damaged(label) or not numbered and item.data.num_cols < 7:
+        if damaged(label):
+            return None
+        numeric = numeric_grid_chunks(table, label) if not numbered and verified_grids is None else None
+        if not (numbered or numeric or item.data.num_cols >= 7):
             return None
         last = set(table.rows[-1].cells) - {None}
         footer = next(iter(last)) if len(last) == 1 else None
@@ -1004,7 +1054,7 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
         area = (*table.bbox[:3], end)
         if verified_grids is None:
             inside = [g for g in glyphs if g.text.strip() and g.inside(area)]
-            parts = ruled_header_chunks(table, label, inside, positioned_cell_text, allow_flat=bool(numbered))
+            parts = numeric or ruled_header_chunks(table, label, inside, positioned_cell_text, allow_flat=bool(numbered))
         else:
             if not numbered or area != table.bbox or area in used_grids or area not in verified_grids[1]:
                 return None
@@ -1035,7 +1085,12 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
         area = rect(item.prov[0].bbox)
         selected = [g for g in glyphs if g.text.strip() and g.inside(area)]
         if item.label.value == "formula" and selected and not has_korean(selected):
-            recognize(selected, collect=True, allow_linear=False)
+            rules = [r for r in fraction_rules if area[0]-1 <= r[0] < r[2] <= area[2]+1
+                     and area[1] <= r[1] <= r[3] <= area[3]]
+            if value := native_expression(selected, allow_linear=False) or positioned_equation(selected, rules):
+                original_formulas[item.self_ref] = value
+            else:
+                recognize(selected, collect=True, allow_linear=False)
         elif item.label.value == "table" and item.self_ref not in ruled_regions and not (ruled and item.data.num_cols >= 6):
             for cell in item.data.table_cells:
                 if cell.bbox:
@@ -1071,6 +1126,7 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
                 if any(r"\frac" in c["text"] for c in region[1]):
                     review.add("CHECK_FORMULA_STRUCTURE")
                 regions.append(region)
+                confirmed_regions.append(region)
                 continue
             label = item.caption_text(doc).strip() or nearby_caption(box, glyphs, native_cell_text) or heading
             if damaged(label):
@@ -1159,11 +1215,19 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
             if missing:
                 flag_region(item, box, "TABLE_TEXT_LOSS", missing_term_count=missing)
                 errors.add(f"TABLE_TEXT_LOSS:{item.self_ref}")
-        regions.append((box, [{"page": number, "heading": label[:200], "text": s} for s in parts]))
+        region = (box, [{"page": number, "heading": label[:200], "text": s} for s in parts])
+        regions.append(region)
+        if item.self_ref in original_formulas and not any(
+            box[0] < other[2] and box[2] > other[0] and box[1] < other[3] and box[3] > other[1]
+            for other in (rect(table.prov[0].bbox) for table in items if table.label.value == "table")
+        ):
+            confirmed_regions.append(region)
     try:
         blocks = merge_regions(glyphs, regions, repair, prose)
     except ValueError as exc:
         return prose(source), review, errors | {str(exc)}
     if any(damaged(c["text"] + c["heading"]) for c in blocks):
         errors.add("UNMAPPED_GLYPH")
+    if verified_regions is not None:
+        verified_regions.extend(confirmed_regions)
     return blocks, review, errors

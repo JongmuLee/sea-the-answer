@@ -101,6 +101,8 @@ erDiagram
 
 `document_extractions`는 신규 원본 접수와 기존 PDF 재처리 작업을 보관한다. 작업 상태는 `queued`, `extracting`, `prepared`, `indexing`, `applied`, `failed`이며 이전 방식의 `review`도 읽는다. 작업은 기준 개정과 메타데이터 버전, PDF 해시, 요청 해시, 페이지별 누락 사유를 보관한다. 바이너리 원본은 파일 접수 시 해시로 참조하며 청크 저장 시 만들어지는 개정도 같은 원본을 참조한다. 버전 2 백업의 작업 목록은 선택 사항이다. 복구 시 추출 중 작업은 대기 상태로 돌아가며 색인 중인 개정은 저장소별 색인을 확인한 뒤 활성화한다.
 
+`body.blankPagesChecked`는 새 전체 추출에서 빈 페이지 판정을 수행했거나, 이전 종료 작업에서 본문 없음 사유를 확인했음을 표시한다. 비어 있는 원본을 확인하면 `result.review`에 `BLANK_SOURCE_PAGE`를 기록하고 해당 쪽은 누락 사유 없이 `body.decisions`에서 `blank`로 표시한다.
+
 | 테이블 | 내용 |
 |---|---|
 | `document_meta(id, body)` | 개정본별 메타 JSON: `{scope, status, issuer, issuedAt, revisedAt, applicability, revision}` |

@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 
 from api.docling_chunks import damaged
+from api.docling_equations import adobe_symbol
 
 
 def simple_text_page(page, layer, source):
@@ -175,11 +176,14 @@ def metrics(layer, index, text, fonts, height):
     if not raw.FPDFText_GetCharOrigin(layer, index, ctypes.byref(x), ctypes.byref(y)):
         return None, 0, None
     mapped = None
-    if fonts and len(text) == 1 and 0xE000 <= ord(text) <= 0xF8FF:
+    if len(text) == 1 and 0xE000 <= ord(text) <= 0xF8FF:
         name, flags = ctypes.create_string_buffer(256), ctypes.c_int()
         size = raw.FPDFText_GetFontInfo(layer, index, name, len(name), ctypes.byref(flags))
         if 0 < size <= len(name):
-            mapped = fonts.get(name.value.decode("ascii", "replace"), {}).get(text)
+            family = name.value.decode("ascii", "replace")
+            mapped = (fonts or {}).get(family, {}).get(text) or adobe_symbol(text, family)
+            if text == "\uf09e" and re.fullmatch(r"(?:[A-Z]{6}\+)?Wingdings(?:-Regular)?", family, re.I):
+                mapped = "•"
     matrix = raw.FS_MATRIX()
     # Italic horizontal text can have nonzero c (shear). The baseline is (a,b).
     if (not raw.FPDFText_GetMatrix(layer, index, ctypes.byref(matrix))

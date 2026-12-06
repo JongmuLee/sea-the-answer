@@ -923,16 +923,16 @@ export function createWorkspace() {
   }
   function reviewExtraction(id) {
     requireAdmin();
-    openModal('PDF 작업 상세', <ExtractionReview id={id} api={api} onPublished={refreshPublishedDocuments} />);
+    openModal('PDF 등록상세', <ExtractionReview id={id} api={api} onPublished={refreshPublishedDocuments} />);
   }
   function reprocessBatch() {
     requireAdmin();
-    openModal('기존 PDF 일괄 재처리', <ReprocessBatch documents={state.docs} api={api} onOpen={reviewExtraction} />);
+    openModal('기존 PDF 일괄 재처리', <ReprocessBatch documents={state.docs} api={api} />);
   }
   async function reprocessDocument(revision) {
     requireAdmin();
     await api.request(extractionPath, { id: 'extract-' + uuid(), revision });
-    toast('PDF 재처리를 접수했어요.');
+    toast('PDF 재등록을 접수했어요.');
   }
   function bulkDocuments() {
     requireAdmin();

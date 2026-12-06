@@ -1,7 +1,8 @@
 import pytest
 
-from api.docling_review import STRUCTURE_WARNING, automatic_chunks, select_chunks, validate_result
+from api.docling_review import BLANK_SOURCE_PAGE, STRUCTURE_WARNING, automatic_chunks, select_chunks, validate_result
 from api.errors import ApiError
+from api.docling_chunks import complete_formula
 
 
 def chunk(page, text):
@@ -65,3 +66,48 @@ def test_automatic_page_correction_preserves_other_published_chunks(extraction):
     selected, decisions, omissions = automatic_chunks(extraction, previous, changed_pages=[3])
     assert selected == [*previous, extraction["chunks"][2]]
     assert decisions == {"3": "new"} and not omissions
+
+
+def test_verified_blank_page_is_not_an_omission_but_empty_extraction_is(extraction):
+    extraction.update(chunks=extraction["chunks"][:1], review={"2": [BLANK_SOURCE_PAGE]}, errors={})
+    selected, decisions, omissions = automatic_chunks(extraction, [])
+    assert selected == extraction["chunks"]
+    assert decisions == {"1": "new", "2": "blank", "3": "exclude"}
+    assert omissions == {"3": ["NO_SEARCHABLE_TEXT"]}
+
+    extraction["review"]["3"] = ["NO_SEARCHABLE_TEXT"]
+    assert select_chunks(extraction, [], "full") == (selected, decisions)
+
+
+def test_blank_marker_does_not_hide_a_page_error(extraction):
+    extraction["review"]["2"] = [BLANK_SOURCE_PAGE]
+    _, decisions, omissions = automatic_chunks(extraction, [])
+    assert decisions["2"] == "exclude"
+    assert omissions["2"] == ["UNMAPPED_GLYPH"]
+
+
+@pytest.mark.parametrize("value", [
+    r"=FC_{j}\times C_{Fj}", r"EEPI=\frac{}{C\times D_l}",
+    r"EEPI=\frac{M}{}", r"EEPI=\frac{M}", r"W_s=C\times ",
+    r"x=}{", "",
+])
+def test_incomplete_formula_is_rejected(value):
+    assert not complete_formula(value)
+
+
+@pytest.mark.parametrize("value", [
+    r"M=FC_{j}\times C_{Fj}", r"EEPI=\frac{M}{C\times D_{l}}",
+    r"\left(\frac{2}{\frac{3}{4}}\right)^2",
+])
+def test_complete_formula_with_subscripts_and_fraction_is_allowed(value):
+    assert complete_formula(value)
+
+
+def test_verified_regions_survive_an_unrelated_page_error(extraction):
+    formula = chunk(2, r"\[M=FC_{j}\times C_{Fj}\]")
+    prose = chunk(2, "Fuel mass is recorded in grams.")
+    extraction["salvaged"] = {"2": [prose, formula]}
+    selected, decisions, omissions = automatic_chunks(extraction, [])
+    assert selected == [extraction["chunks"][0], prose, formula]
+    assert decisions["2"] == "partial"
+    assert omissions["2"] == ["UNMAPPED_GLYPH"]

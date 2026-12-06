@@ -3,6 +3,7 @@
 import re
 
 from api.docling_chunks import damaged
+from api.docling_equations import adobe_symbol
 from docling_tables import table_note_start
 from docling_source import pdf_input
 
@@ -23,6 +24,18 @@ def prose_line(line):
     return all(right["x0"] - left["x1"] <= 20 for left, right in zip(chars, chars[1:]))
 
 
+def normalize_line(line):
+    # Only replace when the code has one known meaning throughout the line.
+    text = line["text"]
+    for char in line["chars"]:
+        value = char["text"]
+        if damaged(value) and (mapped := adobe_symbol(value, char["fontname"])):
+            if all(other["text"] != value or adobe_symbol(value, other["fontname"]) == mapped
+                   for other in line["chars"]):
+                text = text.replace(value, mapped)
+    return {**line, "text": text}
+
+
 def note_paragraphs(lines):
     groups = []
     for line in lines:
@@ -32,7 +45,7 @@ def note_paragraphs(lines):
     return groups
 
 
-def salvage(pdf, number, layout=None, *, text_only_error=False):
+def salvage(pdf, number, layout=None, *, text_only_error=False, verified_regions=(), unresolved_table=False):
     import pdfplumber
     from pdfminer.pdfexceptions import PDFException
 
@@ -41,9 +54,10 @@ def salvage(pdf, number, layout=None, *, text_only_error=False):
             page = document.pages[0]
             if page.rotation:
                 return []
-            lines = page.extract_text_lines()
+            lines = [normalize_line(line) for line in page.extract_text_lines()]
             tables = [table for table in page.find_tables() if len(table.columns) > 1]
             table_boxes, object_boxes, text_boxes = [table.bbox for table in tables], [], []
+            pictures = []
             if layout:
                 for item, _ in layout.iterate_items():
                     label = item.label.value
@@ -62,6 +76,11 @@ def salvage(pdf, number, layout=None, *, text_only_error=False):
                                 text_boxes.append(bounds)
                             else:
                                 (table_boxes if label == "table" else object_boxes).append(bounds)
+                                if label == "picture":
+                                    pictures.append(bounds)
+            if unresolved_table and not (table_boxes or pictures):
+                return []
+            object_boxes.extend(box for box, _ in verified_regions)
             bounded_structure = bool(table_boxes or object_boxes)
             if not bounded_structure and not (text_only_error and text_boxes):
                 return []
@@ -88,6 +107,17 @@ def salvage(pdf, number, layout=None, *, text_only_error=False):
                             notes.append(paragraph)
     except (PDFException, IndexError, ValueError, RuntimeError, OSError):
         return []
-    groups = [("본문", selections), *(("비고", paragraph) for paragraph in notes)]
-    return [{"page": number, "heading": f"페이지 {number} · {label}",
-             "text": "\n".join(line["text"].strip() for line in group)} for label, group in groups if group]
+    groups = []
+    # Keep recovered structures in reading order among the prose.
+    for box, _ in sorted(verified_regions, key=lambda region: (region[0][1], region[0][0])):
+        before = [line for line in selections if line["bottom"] <= box[1]]
+        selections = [line for line in selections if line["bottom"] > box[1]]
+        if before:
+            groups.append(("본문", before))
+    groups.append(("본문", selections))
+    groups.extend(("비고", paragraph) for paragraph in notes)
+    ordered = [(group[0]["top"], [{"page": number, "heading": f"페이지 {number} · {label}",
+                                  "text": "\n".join(line["text"].strip() for line in group)}])
+               for label, group in groups if group]
+    ordered.extend((box[1], chunks) for box, chunks in verified_regions)
+    return [chunk for _, chunks in sorted(ordered, key=lambda entry: entry[0]) for chunk in chunks]

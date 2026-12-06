@@ -9,6 +9,7 @@ from .errors import require
 
 
 STRUCTURE_WARNING = "CHECK_UNRECOVERED_TABLE_STRUCTURE"
+BLANK_SOURCE_PAGE = "BLANK_SOURCE_PAGE"
 
 
 def digest(value):
@@ -22,7 +23,7 @@ def validate_result(result, source_hash):
     require(type(count) is int and 1 <= count <= 1000 and result["pages"] == list(range(1, count + 1)),
             "전 페이지 추출 결과가 필요합니다.")
     require(result["pipeline"].startswith(tuple(
-        f"docling-structure-v{version}/" for version in (1, 2, 3, 4, 5, 6, 7, 8, "9.1", 10)
+        f"docling-structure-v{version}/" for version in (1, 2, 3, 4, 5, 6, 7, 8, "9.1", 10, "10.1")
     )), "지원하지 않는 전처리 버전입니다.")
 
 
@@ -61,6 +62,9 @@ def automatic_chunks(result, existing, *, changed_pages=None):
             candidates = result.get("salvaged", {}).get(key, [])
         else:
             candidates = fresh[page]
+        if not reasons and not candidates and BLANK_SOURCE_PAGE in result["review"].get(key, []):
+            decisions[key] = "blank"
+            continue
         safe = [chunk for chunk in candidates if type(chunk["page"]) is int and chunk["page"] == page
                 and valid_chunks([chunk])]
         if len(safe) != len(candidates):
@@ -92,15 +96,18 @@ def select_chunks(result, existing, mode, decisions=None, *, changed_pages=None)
         if page not in affected:
             selected.extend(previous[page])
             continue
-        choice = decisions[str(page)]
+        key = str(page)
+        choice = decisions[key]
+        blank = (not fresh[page] and not blocked(result, page)
+                 and BLANK_SOURCE_PAGE in result["review"].get(key, []))
         if choice == "new":
             require(not blocked(result, page), f"{page}페이지의 오류 또는 표 구조를 먼저 해결해 주세요.")
             chunks = fresh[page]
-            require(valid_chunks(chunks) or (not chunks and
-                    "NO_SEARCHABLE_TEXT" in result["review"].get(str(page), [])),
+            require(valid_chunks(chunks) or blank or (not chunks and
+                    "NO_SEARCHABLE_TEXT" in result["review"].get(key, [])),
                     f"{page}페이지의 추출 청크를 확인해 주세요.")
             if not chunks:
-                decisions[str(page)] = "exclude"
+                decisions[key] = "blank" if blank else "exclude"
             selected.extend(chunks)
         elif choice == "keep":
             require(mode == "partial" and valid_chunks(previous[page]),
@@ -108,6 +115,8 @@ def select_chunks(result, existing, mode, decisions=None, *, changed_pages=None)
             selected.extend(previous[page])
         else:
             require(mode == "partial" and choice == "exclude", "페이지의 적용 방식을 확인해 주세요.")
+            if blank:
+                decisions[key] = "blank"
     require(selected and sum(len(chunk["text"]) for chunk in selected) <= 2_000_000,
             "검색에 적용할 청크가 없거나 본문 한도를 넘었습니다.")
     return selected, decisions

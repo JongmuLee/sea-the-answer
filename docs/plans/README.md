@@ -1,5 +1,7 @@
 # plans — 작업 계획
 
+- [Docling 수식·표·본문 보존 개선](2026-12-06-docling-block-quality.md)
+
 - [100MB PDF 업로드와 원본 보존](2026-12-06-large-pdf-upload.md)
 
 - [PDF 자동 저장과 색인 전환](2026-12-05-automatic-pdf-publication.md)

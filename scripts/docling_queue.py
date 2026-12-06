@@ -1,5 +1,6 @@
 """Process PostgreSQL PDF jobs in the separate CPU extraction environment."""
 
+from contextlib import closing
 import os
 import re
 from hashlib import sha256
@@ -10,11 +11,14 @@ from time import sleep
 from uuid import uuid4
 
 import psycopg
+from pypdfium2 import PdfDocument, PdfiumError
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from docling_watchdog import extract_bounded
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+from api.docling_review import BLANK_SOURCE_PAGE
+from api.pdf_blank_pages import has_no_page_content
 from api.pdf_storage import job_source, source_chunks
 
 
@@ -42,28 +46,33 @@ def unlock(db, identity):
     db.commit()
 
 
+def copy_verified_source(db, job, pdf):
+    source = job_source(db, job)
+    if not source:
+        raise ValueError("SOURCE_MISSING")
+    digest = sha256()
+    with pdf.open("wb") as output:
+        for part in source_chunks(db, source):
+            digest.update(part)
+            output.write(part)
+    if digest.hexdigest() != job["body"]["pdfSha256"]:
+        raise ValueError("SOURCE_CHANGED")
+
+
 def extract(db, job, models):
     body = job["body"]
     page = body.get("requestedPage")
     with TemporaryDirectory() as directory:
         pdf = Path(directory) / "source.pdf"
-        source = job_source(db, job)
-        if not source:
-            raise ValueError("SOURCE_MISSING")
-        digest = sha256()
-        with pdf.open("wb") as output:
-            for part in source_chunks(db, source):
-                digest.update(part)
-                output.write(part)
+        copy_verified_source(db, job, pdf)
         db.commit()
-        if digest.hexdigest() != body["pdfSha256"]:
-            raise ValueError("SOURCE_CHANGED")
         result = extract_bounded(pdf, models, "cpu", [page] if page and body.get("forceOcr") else [],
                                  pages=[page] if page else None, batch_size=1, timeout=180,
                                  progress=Path(directory) / "progress.jsonl", salvage_loss=True)
     if page:
         previous = job["result"]
-        if previous["pipeline"] != result["pipeline"] or previous["page_count"] != result["page_count"]:
+        prior_pipeline = previous["pipeline"].replace("docling-structure-v10/", "docling-structure-v10.1/", 1)
+        if prior_pipeline != result["pipeline"] or previous["page_count"] != result["page_count"]:
             raise ValueError("PIPELINE_CHANGED")
         previous["chunks"] = sorted([c for c in previous["chunks"] if c["page"] != page] + result["chunks"],
                                     key=lambda chunk: chunk["page"])
@@ -81,14 +90,62 @@ def extract(db, job, models):
         body["document"]["language"] = "ko" if any(re.search(r"[가-힣]", c["text"]) for c in result["chunks"]) else "en"
     for number in result["pages"]:
         key = str(number)
-        if number not in searchable and key not in result["errors"]:
+        if (number not in searchable and key not in result["errors"]
+                and BLANK_SOURCE_PAGE not in result["review"].get(key, [])):
             flags = set(result["review"].get(key, [])) | {"NO_SEARCHABLE_TEXT"}
             result["review"][key] = sorted(flags)
     body.update(pageCount=result["page_count"], requestedPage=None, forceOcr=False,
                 error=None, issues={key: {"review": result["review"].get(key, []),
                                         "errors": result["errors"].get(key, [])}
                                     for key in result["review"].keys() | result["errors"].keys()})
+    if not page:
+        body["blankPagesChecked"] = True
     return result
+
+
+def reconcile_blank_pages(db):
+    """Check the original of one older job without changing published chunks."""
+    job = db.execute("""SELECT * FROM document_extractions
+        WHERE state IN ('applied','failed') AND result IS NOT NULL AND NOT (body ? 'blankPagesChecked')
+          AND (body @? '$.omissions.* ? (@.size() == 1 && @[0] == "NO_SEARCHABLE_TEXT")'
+            OR body @? '$.pendingSelection.omissions.* ? (@.size() == 1 && @[0] == "NO_SEARCHABLE_TEXT")')
+        ORDER BY updated_at,id LIMIT 1 FOR UPDATE SKIP LOCKED""").fetchone()
+    if not job:
+        db.commit()
+        return False
+    body, result = job["body"], job["result"]
+    selections = (body, body.get("pendingSelection", {}))
+    extracted = {str(chunk["page"]) for chunk in result["chunks"]}
+    candidates = {key for selection in selections for key, reasons in selection.get("omissions", {}).items()
+                  if reasons == ["NO_SEARCHABLE_TEXT"] and key not in extracted and not result["errors"].get(key)}
+    blank = set()
+    try:
+        if candidates:
+            with TemporaryDirectory() as directory:
+                pdf = Path(directory) / "source.pdf"
+                copy_verified_source(db, job, pdf)
+                with PdfDocument(pdf) as source:
+                    for key in candidates:
+                        number = int(key)
+                        if 1 <= number <= len(source):
+                            with closing(source[number - 1]) as page:
+                                if has_no_page_content(page):
+                                    blank.add(key)
+    except (OSError, ValueError, PdfiumError):
+        # Keep the existing diagnostics when the source cannot be verified.
+        blank.clear()
+    for key in blank:
+        result["review"][key] = [BLANK_SOURCE_PAGE]
+        body.setdefault("issues", {})[key] = {"review": [BLANK_SOURCE_PAGE], "errors": []}
+        for selection in selections:
+            if selection.get("omissions", {}).get(key) == ["NO_SEARCHABLE_TEXT"]:
+                del selection["omissions"][key]
+                selection.setdefault("decisions", {})[key] = "blank"
+    body["blankPagesChecked"] = True
+    db.execute("UPDATE document_extractions SET body=%s,result=%s,version=version+1 WHERE id=%s",
+               (Jsonb(body), Jsonb(result), job["id"]))
+    db.commit()
+    return True
 
 
 def process_one(db, models):
@@ -122,7 +179,7 @@ if __name__ == "__main__":
     while True:
         try:
             with psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row, connect_timeout=5) as connection:
-                if process_one(connection, models):
+                if process_one(connection, models) or reconcile_blank_pages(connection):
                     continue
         except psycopg.Error:
             print("PDF extraction queue temporarily unavailable", flush=True)

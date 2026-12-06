@@ -5,7 +5,7 @@ import { uuid } from '../lib/id';
 import { UiText } from './ui-language';
 
 export const extractionPath = '/api/document-extractions';
-const states = { done: '완료', partial: '완료 · 일부 누락', failed: '실패' };
+const states = { done: '완료', partial: '완료 · 일부 누락', failed: '실패', review: '확인 필요' };
 const phases = {
   queued: '추출 대기', extracting: 'CPU Docling 추출 중', prepared: '청크 저장 대기',
   review: '이전 방식에서 접수한 작업', indexing: '검색 색인 중',
@@ -13,6 +13,7 @@ const phases = {
 };
 const indexStates = { pending: '대기', processing: '색인 중', done: '완료', failed: '실패', cancelled: '취소' };
 const choices = { new: '검색 가능', partial: '일부 내용만 검색 가능', keep: '기존 청크 유지', exclude: '검색 제외' };
+const blankPage = 'BLANK_SOURCE_PAGE';
 const warningLabels = {
   CHECK_UNRECOVERED_TABLE_STRUCTURE: '표 본문이 있지만 행·열 구조를 복원하지 못했습니다.',
   CHECK_TABLE_CELLS_AND_UNITS: '표의 행·열, 값과 단위의 관계를 확인하세요.',
@@ -23,8 +24,11 @@ const warningLabels = {
   INVALID_SEARCH_CHUNK: '깨진 문자 또는 저장할 수 없는 청크를 제외했습니다.',
   UNMAPPED_GLYPH: '원본의 일부 문자를 확인할 수 없습니다.',
   INCOMPLETE_FORMULA: '수식 구조를 확인할 수 없습니다.',
+  FORMULA_SOURCE_MISMATCH: '수식의 문자나 값이 원본과 일치하지 않습니다.',
+  FORMULA_UNIT_LOSS: '수식에 포함된 단위를 확인할 수 없습니다.',
   INCOMPLETE_TABLE_FORMULA: '표 안의 수식 구조를 확인할 수 없습니다.',
   TABLE_TEXT_LOSS: '표 안의 일부 값을 확인할 수 없습니다.',
+  MISSING_TABLE_HEADERS: '표 머리글을 확인할 수 없습니다.',
   UNRESOLVED_TABLE_PANELS: '표의 열과 행이 연결되는 방식을 확인할 수 없습니다.',
   SOURCE_TEXT_LOSS: '원본의 일부 본문이 추출에서 누락되었습니다.',
   VERSION_CONFLICT: '처리 중 문서 또는 원본이 변경되었습니다.',
@@ -33,7 +37,15 @@ const warningLabels = {
 };
 const reasonText = code => warningLabels[code.split(':')[0]] || code;
 
-export function ExtractionJobs({ api, logicalId, onPublished }) {
+function jobStatus(job) {
+  return states[job.state] || '처리 중';
+}
+
+function JobStatus({ job }) {
+  return <span className="pdf-job-status" data-state={job.state}><UiText>{jobStatus(job)}</UiText></span>;
+}
+
+function useExtractionJobs(api, onPublished) {
   const [jobs, setJobs] = useState([]);
   const [error, setError] = useState('');
   useEffect(() => {
@@ -56,24 +68,40 @@ export function ExtractionJobs({ api, logicalId, onPublished }) {
     refresh();
     return () => { stopped = true; clearTimeout(timer); };
   }, [api, onPublished]);
-  const visible = logicalId ? jobs.filter(job => job.logicalId === logicalId).slice(0, 1) : jobs;
-  if (error) return <p role="alert" className="inline-error">{error}</p>;
-  if (!visible.length) return null;
-  return <section className="card pad mt" aria-label="PDF 추출 작업">
-    <h3><UiText>PDF 추출 작업</UiText></h3>
-    {visible.map(job => <div className="status-line" key={job.id}>
-      <span>{job.title}</span>
-      <div className="actions">
-        <span role="status"><UiText>{states[job.state] || '처리 중'}</UiText></span>
-        <button type="button" className="btn sm" data-action="reviewExtraction" data-id={job.id}>
-          <UiText>작업 상세</UiText>
-        </button>
-      </div>
-    </div>)}
-  </section>;
+  return { jobs, error };
 }
 
-export function ReprocessBatch({ documents, api, onOpen }) {
+export function DocumentExtraction({ api, logicalId, onPublished }) {
+  const { jobs } = useExtractionJobs(api, onPublished);
+  const job = jobs.find(entry => entry.logicalId === logicalId);
+  return job && <button type="button" className="btn" data-action="reviewExtraction" data-id={job.id}>
+    <UiText>PDF 등록상세</UiText>
+  </button>;
+}
+
+export function PendingPdfDocuments({ api, onPublished, documents, query, kind, status, icon, emptyState, children }) {
+  const { jobs, error } = useExtractionJobs(api, onPublished);
+  const registered = new Set(documents.map(document => document.logical_id));
+  const pending = status === 'old' ? [] : jobs.filter(job => !job.baseRevision && !job.publishedId &&
+    !registered.has(job.logicalId) && (kind === 'all' || kind === job.kind) &&
+    (job.title + ' ' + (job.reference || '')).toLowerCase().includes(query));
+  return <>
+    {error && <p role="alert" className="inline-error">{error}</p>}
+    {pending.map(job => <div className="docrow" key={job.id}>
+      <div className="docicon">{icon}</div>
+      <div className="docmain">
+        <h3>{job.title}</h3>
+        <JobStatus job={job} />
+      </div>
+      <button type="button" className="btn sm" data-action="reviewExtraction" data-id={job.id}>
+        <UiText>열기</UiText>
+      </button>
+    </div>)}
+    {children || (!pending.length && emptyState)}
+  </>;
+}
+
+export function ReprocessBatch({ documents, api }) {
   const [selected, setSelected] = useState({});
   const [statuses, setStatuses] = useState({});
   const [busy, setBusy] = useState(false);
@@ -81,11 +109,11 @@ export function ReprocessBatch({ documents, api, onOpen }) {
   async function submit() {
     setBusy(true);
     try {
-      for (const doc of eligible.filter(doc => selected[doc.id] && !statuses[doc.id]?.job)) {
+      for (const doc of eligible.filter(doc => selected[doc.id] && !statuses[doc.id]?.submitted)) {
         const id = statuses[doc.id]?.id || 'extract-' + uuid();
         try {
-          const { job } = await api.request(extractionPath, { id, revision: doc.id });
-          setStatuses(current => ({ ...current, [doc.id]: { id, job } }));
+          await api.request(extractionPath, { id, revision: doc.id });
+          setStatuses(current => ({ ...current, [doc.id]: { id, submitted: true } }));
         } catch (error) {
           setStatuses(current => ({ ...current, [doc.id]: { id, error: error.message } }));
         }
@@ -95,14 +123,13 @@ export function ReprocessBatch({ documents, api, onOpen }) {
   return <div>
     {eligible.length === 0 && <p><UiText>원본 PDF가 있는 현재 개정이 없습니다.</UiText></p>}
     {eligible.map(doc => <div className="status-line" key={doc.id}>
-      <label><input type="checkbox" checked={!!selected[doc.id]} disabled={busy || !!statuses[doc.id]?.job}
+      <label><input type="checkbox" checked={!!selected[doc.id]} disabled={busy || statuses[doc.id]?.submitted}
         onChange={event => setSelected({ ...selected, [doc.id]: event.target.checked })} /> {doc.title}</label>
       {statuses[doc.id]?.error && <span role="alert">{statuses[doc.id].error}</span>}
-      {statuses[doc.id]?.job && <button type="button" className="btn sm"
-        onClick={() => onOpen(statuses[doc.id].job.id)}><UiText>접수 완료 · 작업 상세</UiText></button>}
+      {statuses[doc.id]?.submitted && <span role="status"><UiText>재처리 접수 완료</UiText></span>}
     </div>)}
     <button type="button" className="btn primary mt" onClick={submit}
-      disabled={busy || !eligible.some(doc => selected[doc.id] && !statuses[doc.id]?.job)}>
+      disabled={busy || !eligible.some(doc => selected[doc.id] && !statuses[doc.id]?.submitted)}>
       <UiText>선택 문서 재처리</UiText>
     </button>
   </div>;
@@ -191,10 +218,14 @@ export function ExtractionReview({ id, api, onPublished }) {
   const omissions = Object.entries(job.omissions || {});
   const canCorrect = ['review', 'applied'].includes(job.extractionState) ||
     job.extractionState === 'failed' && job.error === 'NO_SEARCHABLE_TEXT';
+  const canRetry = job.extractionState === 'failed' ||
+    job.extractionState === 'review' && !job.publishedId && (!job.baseRevision || job.uploaded);
   const label = number => {
     const issue = job.issues[number];
-    return number + '쪽' + (job.omissions?.[number] ? ' · 누락' : issue?.errors.length ? ' · 오류' : issue?.review.length ? ' · 확인' : '');
+    return number + '쪽' + (job.omissions?.[number] ? ' · 누락' : issue?.errors.length ? ' · 오류' :
+      issue?.review.some(code => code !== blankPage) ? ' · 확인' : '');
   };
+  const isBlank = current?.review.includes(blankPage) && !current.errors.length && !current.chunks.length;
   function selectPage(number) {
     setPage(number);
     setEditor(null);
@@ -215,22 +246,21 @@ export function ExtractionReview({ id, api, onPublished }) {
   }
   return <div>
     <h3>{job.title}</h3>
-    <p role="status"><UiText>{states[state] || '처리 중'}</UiText>
+    <p role="status"><UiText>{jobStatus(job)}</UiText>
       {(job.failurePhase || phases[state]) && ' · ' + phases[job.failurePhase || state]}
       {job.error && ' · ' + reasonText(job.error)}</p>
     <a className="btn sm" href={path + '/pdf#page=' + page} target="_blank" rel="noreferrer">원본 PDF {page}쪽 열기</a>
-    {Object.keys(job.indexes).length > 0 && <dl>
+    {Object.keys(job.indexes).length > 0 && <dl className="pdf-job-indexes">
       {Object.entries({ opensearch: 'OpenSearch', chroma: 'Chroma' }).map(([engine, name]) =>
         <div key={engine}><dt>{name}</dt><dd>{indexStates[job.indexes[engine]?.state] || '대기'} {job.indexes[engine]?.error_code}</dd></div>)}
     </dl>}
-    {['failed', 'review'].includes(job.extractionState) && <button type="button" className="btn mt" disabled={busy}
-      onClick={() => act('retry', {})}><UiText>{job.failurePhase === 'indexing' ? '색인 재시도' :
-        state === 'review' ? '자동 처리 계속' : 'PDF 추출 재시도'}</UiText></button>}
-    {!!omissions.length && <details open className="mt">
-      <summary>누락된 물리 페이지 {omissions.length}쪽</summary>
-      <ul>{omissions.map(([number, reasons]) => <li key={number}>
+    {canRetry && <button type="button" className="btn mt" disabled={busy}
+      onClick={() => act('retry', {})}><UiText>{job.failurePhase === 'indexing' ? '색인 재시도' : 'PDF 추출 재시도'}</UiText></button>}
+    {!!omissions.length && <details className="mt">
+      <summary><UiText>누락된 물리 페이지</UiText> {omissions.length}쪽</summary>
+      <ul className="pdf-job-omissions">{omissions.map(([number, reasons]) => <li key={number}>
         <button type="button" className="btn sm" onClick={() => selectPage(Number(number))}>{number}쪽</button>
-        {' '}{choices[job.decisions[number]]} · {reasons.map(reasonText).join(' · ')}
+        <span>{choices[job.decisions[number]]} · {reasons.map(reasonText).join(' · ')}</span>
       </li>)}</ul>
     </details>}
     {!!count && <>
@@ -241,21 +271,23 @@ export function ExtractionReview({ id, api, onPublished }) {
         <button type="button" className="btn sm" onClick={() => setShowPdf(!showPdf)}>
           {showPdf ? '원본 닫기' : '원본 미리보기'}
         </button>
-        {job.decisions[page] && <span>현재 적용 · {choices[job.decisions[page]]}</span>}
+        {isBlank && <span className="small muted"><UiText>원본 빈 페이지</UiText></span>}
+        {choices[job.decisions[page]] && <span>현재 적용 · {choices[job.decisions[page]]}</span>}
       </div>
       {showPdf && <iframe className="pdf-frame mt" title={'원본 PDF ' + page + '쪽'}
         key={page} src={path + '/pdf#page=' + page} />}
       {current && <>
-        {current.review.map(code => <p key={code} className="small muted">{warningLabels[code] || code}</p>)}
+        {current.review.filter(code => code !== blankPage)
+          .map(code => <p key={code} className="small muted">{warningLabels[code] || code}</p>)}
         {current.errors.map(code => <p key={code} className="inline-error">{reasonText(code)}</p>)}
-        <details open key={'chunks-' + page}>
+        {!isBlank && <details key={'chunks-' + page}>
           <summary>추출 결과</summary>
           <ChunkPreview chunks={current.chunks} />
-        </details>
+        </details>}
         {current.previous.length > 0 && <details key={'previous-' + page}>
           <summary>현재 개정의 검색 청크</summary><ChunkPreview chunks={current.previous} />
         </details>}
-        {canCorrect && <div className="actions mt">
+        {canCorrect && !isBlank && <div className="actions mt">
           <button type="button" className="btn sm" disabled={busy} onClick={() => act('retry', { page })}>이 쪽 재추출</button>
           <button type="button" className="btn sm" disabled={busy} onClick={() => act('retry', { page, ocr: true })}>이 쪽 OCR 재시도</button>
           <button type="button" className="btn sm" disabled={busy} onClick={() => setEditor(editor === null ? '[]' : null)}>이 쪽 교정</button>

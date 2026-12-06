@@ -80,7 +80,10 @@ def summary(db, job, indexes=None):
             state = "failed" if states & {"failed", "cancelled"} else "done" if states == {"done"} else "indexing"
             if body["meta"].get("status") == "retired":
                 state = "done"
-    return {"id": job["id"], "logicalId": job["logical_id"], "title": body["document"]["title"],
+    document = body["document"]
+    return {"id": job["id"], "logicalId": job["logical_id"], "title": document["title"],
+            "kind": document.get("kind"), "reference": document.get("reference"),
+            "baseRevision": body.get("baseRevision"), "uploaded": body.get("uploaded", False),
             "state": state, "extractionState": job["state"], "version": job["version"],
             "publishedId": published, "indexes": indexes, "error": body.get("error"),
             "pageCount": body.get("pageCount", 0), "changedPages": body.get("changedPages"),

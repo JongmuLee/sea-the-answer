@@ -185,3 +185,32 @@
   .op-page .sectiontitle { flex-wrap: wrap; }
 }
 .op-page .legend span::before { background: var(--legend-color); }
+
+.document-list-heading, .document-list-actions { flex-wrap: wrap; }
+.document-list-actions { margin-left: auto; justify-content: flex-end; }
+.pdf-job-status {
+  color: #245c6e;
+  background: #eaf3f6;
+  border-radius: 5px;
+  padding: 2px 7px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.pdf-job-status[data-state="done"] { color: var(--muted); background: #eef3f5; }
+.pdf-job-status:is([data-state="partial"], [data-state="failed"], [data-state="review"]) {
+  color: #815124;
+  background: #fbf0e2;
+}
+.pdf-job-indexes {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 20px;
+  row-gap: 6px;
+  margin: 12px 0 0;
+  font-size: 13px;
+}
+.pdf-job-indexes > div { display: flex; flex-wrap: wrap; gap: 4px 8px; }
+.pdf-job-indexes dd { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+.pdf-job-omissions { list-style: none; margin: 8px 0 0; padding: 0; }
+.pdf-job-omissions li { display: flex; gap: 8px; align-items: baseline; padding: 3px 0; }
+.pdf-job-omissions li button { flex: none; }

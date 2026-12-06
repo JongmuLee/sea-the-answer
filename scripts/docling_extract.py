@@ -14,6 +14,8 @@ from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from api.docling_chunks import damaged, page_chunks, reviewed_chunks
+from api.docling_review import BLANK_SOURCE_PAGE
+from api.pdf_blank_pages import has_no_page_content
 from api.pdf_storage import PDF_LIMIT, PDF_PAGE_LIMIT
 from api.rag_preprocessing import preprocess_sections
 from docling_math import (RegionReader, UnverifiedRuledTables, native_chunks, native_ruled_page,
@@ -24,7 +26,7 @@ from docling_source import pdf_digest, pdf_input, size_and_header
 
 
 def pipeline_version():
-    return "docling-structure-v10/" + version("docling") + "/" + version("docling-core")
+    return "docling-structure-v10.1/" + version("docling") + "/" + version("docling-core")
 
 
 def page_group(pending, number, size):
@@ -137,13 +139,18 @@ def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_
         ocr = set(forced)
         native_text = {}
         simple = set()
+        blank_pages = set()
         prose_reasons = {}
         for number in selected:
             with closing(source[number-1]) as page, closing(page.get_textpage()) as layer:
                 value = layer.get_text_bounded()
                 native_text[number] = value
                 if not value.strip():
-                    ocr.add(number)
+                    if has_no_page_content(page):
+                        blank_pages.add(number)
+                        ocr.discard(number)
+                    else:
+                        ocr.add(number)
                 elif number not in ocr:
                     reason = prose_rejection(page, layer, value)
                     if reason is None:
@@ -185,7 +192,7 @@ def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_
         return checkpoint / digest([source_hash, policy, "table-warning", number, number in ocr, device, batch_size,
                                     page_batch_size, accurate_tables])
 
-    pending = set(selected) - simple - ocr - edits.keys()
+    pending = set(selected) - simple - ocr - blank_pages - edits.keys()
     if checkpoint and page_batch_size > 1:
         pending = {n for n in pending if not checkpoint_path(n).exists()}
     resumed = 0
@@ -206,6 +213,14 @@ def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_
                     notify({"event": "page_result", "page": number, "chunks": blocks,
                             "review": reviews[number], "errors": [], "timing": {"path": "human"}})
                 continue
+            if number in blank_pages:
+                reviews[number] = [BLANK_SOURCE_PAGE]
+                page_times[number] = {"path": "blank", "seconds": round(perf_counter()-start_page, 3)}
+                emit("page_finished", page=number, status="success", **page_times[number])
+                if notify:
+                    notify({"event": "page_result", "page": number, "chunks": [],
+                            "review": reviews[number], "errors": [], "timing": page_times[number]})
+                continue
             use_ocr = number in ocr
             cached = read_page(checkpoint_path(number)) if checkpoint else None
             if cached:
@@ -222,6 +237,8 @@ def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_
                 resumed += 1
                 continue
             stages, layout_seconds = {}, 0.
+            verified_regions = []
+            ocr_prose = []
             grid_seconds = 0.
             layout_retry = False
             path = "native_text" if number in simple else "docling"
@@ -242,6 +259,7 @@ def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_
                     return native_chunks(
                         page, number, native_text[number], document, reader, mappings(), ruled,
                         verified_grids=verified_grids,
+                        verified_regions=verified_regions,
                         event=lambda stage, **data: emit("stage_started", page=number, stage=stage, **data))
 
             try:
@@ -311,7 +329,7 @@ def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_
                         structure_start = perf_counter()
                         emit("stage_started", stage="structure", page=number)
                         if use_ocr:
-                            blocks, review, errors = page_chunks(doc, number)
+                            blocks, review, errors = page_chunks(doc, number, recoverable_prose=ocr_prose)
                             review.add("CHECK_OCR_AGAINST_PAGE")
                             if "CHECK_FORMULA_STRUCTURE" in review:
                                 errors.add("VERIFY_OCR_FORMULA_AGAINST_SOURCE")
@@ -348,8 +366,13 @@ def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_
                 missing_structure = "CHECK_UNRECOVERED_TABLE_STRUCTURE" in review
                 if salvage_loss and (errors or missing_structure):
                     layout = doc if path != "verified_grid" and number in batch_pages else None
-                    recovered = salvage(pdf, number, layout, text_only_error=not missing_structure and
-                                        errors <= {"UNMAPPED_GLYPH", "SOURCE_TEXT_LOSS"})
+                    scanned_formula_errors = {"INCOMPLETE_FORMULA", "VERIFY_OCR_FORMULA_AGAINST_SOURCE"}
+                    if use_ocr and ocr_prose and errors and errors <= scanned_formula_errors:
+                        recovered = ocr_prose
+                    else:
+                        recovered = salvage(pdf, number, layout, text_only_error=not missing_structure and
+                                            errors <= {"UNMAPPED_GLYPH", "SOURCE_TEXT_LOSS"},
+                                            verified_regions=verified_regions, unresolved_table=missing_structure)
                 notify({"event": "page_result", "page": number, "chunks": blocks,
                         "review": sorted(review), "errors": sorted(errors), "timing": page_times[number],
                         "salvaged": recovered})

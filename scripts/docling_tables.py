@@ -8,6 +8,20 @@ def table_note_start(value):
     return re.match(r"^(?:\(\s*비\s*고\s*\)|비\s*고(?=\s|$)|Notes?\b)", value.strip(), re.I)
 
 
+def numeric_grid_chunks(table, caption):
+    """A textual first row can be a header when the original grid is numeric below it."""
+    if len(table.rows) < 4 or len(table.columns) < 2:
+        return None
+    header, *body = table.extract()
+    number = re.compile(r"[+−-]?\d+(?:[.,]\d+)*\s*%?")
+    if not (all(value and any(c.isalpha() for c in value) and not damaged(value) for value in header)
+            and all(len(row) == len(header) and all(value and number.fullmatch(value.strip()) for value in row)
+                    for row in body)):
+        return None
+    labels = [value.strip().replace("|", r"\|").replace("\n", "<br>") for value in header]
+    return pack_table(caption, labels, [[value.strip() for value in row] for row in body])
+
+
 def ruled_header_chunks(table, caption, glyphs, render, *, allow_flat=False):
     """Read a physical grid with merged headings and an optional ruled note."""
     if not caption or len(table.rows) < 4:

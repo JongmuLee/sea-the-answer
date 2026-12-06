@@ -1,10 +1,12 @@
 from copy import deepcopy
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from api.docling_chunks import damaged, pack_table, reviewed_chunks
+from api.docling_equations import adobe_symbol, positioned_equation
 from api.errors import ApiError
 from api.store.documents import DocumentStore
 from scripts.reprocess_document import inspect
@@ -13,7 +15,37 @@ from scripts.docling_math import Glyph, fraction_note, join_math_glyphs, merge_r
 from scripts.docling_math import linear_math, native_expression
 from scripts.docling_math import RegionReader, native_cell_text, native_dimension_lines
 from scripts.docling_checkpoint import digest, read_page, write_json
-from scripts.docling_tables import nearby_caption, panel_chunks, recover_headers, ruled_header_chunks
+from scripts.docling_tables import nearby_caption, numeric_grid_chunks, panel_chunks, recover_headers, ruled_header_chunks
+
+
+def test_pdfium_restores_supplementary_operands_at_their_source_positions(monkeypatch):
+    from pypdfium2 import PdfDocument
+
+    monkeypatch.syspath_prepend(str(Path(docling_math.__file__).parent))
+    pdf = Path(__file__).resolve().parents[1] / "knowledge/documents/MEPC.352(78).pdf"
+    with PdfDocument(pdf) as source, closing(source[3]) as page:
+        glyphs = docling_math.positioned_glyphs(page, {})
+    equation = [g for g in glyphs if g.text.strip() and g.inside((211, 256, 390, 271))]
+    assert positioned_equation(equation, []) == r"M=FC_{j}\times C_{Fj}\tag{2}"
+    assert sum(g.text == "•" for g in glyphs) == 4
+
+
+def test_numeric_grid_uses_source_row_values_and_requires_textual_headers():
+    rows = [["Year", "Reduction factor\nrelative to 2019"], ["2026", "11%"], ["2027", "13.625%"],
+            ["2030", "21.500%"]]
+    table = SimpleNamespace(rows=rows, columns=[0, 1], extract=lambda: rows)
+    parts = numeric_grid_chunks(table, "Reduction factors")
+    assert "| Year | Reduction factor<br>relative to 2019 |\n| --- | --- |" in parts[0]
+    assert "| 2030 | 21.500% |" in parts[0]
+    rows[0] = ["2025", "10%"]
+    assert numeric_grid_chunks(table, "Reduction factors") is None
+
+
+def test_symbol_font_codes_require_the_font_and_keep_unassembled_braces_unknown():
+    assert adobe_symbol("\uf064", "SymbolMT") == "δ"
+    assert adobe_symbol("\uf0d7", "BCDGEE+SymbolMT") == "⋅"
+    assert adobe_symbol("\uf064", "AnyFont") is None
+    assert adobe_symbol("\uf0fc", "SymbolMT") is None
 
 
 def test_native_cells_preserve_prose_and_require_visible_power_and_radical_bounds():

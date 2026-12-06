@@ -1,5 +1,7 @@
 # 해답 문서 안내
 
+- [Docling 수식·표·본문 보존 개선](plans/2026-12-06-docling-block-quality.md)
+
 - [PDF 등록·재처리 작업](specs/docling-registration.md) · [구현 및 검증 계획](plans/2026-12-05-docling-registration.md)
 - [PDF 자동 저장과 양쪽 색인 완료 후 개정 전환](plans/2026-12-05-automatic-pdf-publication.md)
 - [100MB PDF 업로드와 원본 보존](plans/2026-12-06-large-pdf-upload.md)
