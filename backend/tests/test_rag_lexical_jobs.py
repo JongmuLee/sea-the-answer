@@ -1,18 +1,14 @@
 """Real isolated PostgreSQL + OpenSearch synchronization, no application data."""
-from pathlib import Path
-
 import pytest
 
 from api import rag_lexical_jobs as jobs
 from api.rag_lexical import LexicalUnavailable, record_id
+from postgres_test_migrations import migrate_app
 from test_rag_jobs import db_factory, payload
 
 
 @pytest.fixture
 def database(db_factory):
-    with db_factory() as store:
-        migration = Path(__file__).resolve().parents[2] / "migrations/20261111000000_rag_lexical_jobs.sql"
-        store.run(migration.read_text(encoding="utf-8").split("-- migrate:up",1)[1].split("-- migrate:down",1)[0])
     return db_factory
 
 
@@ -138,9 +134,8 @@ def test_physical_delete_keeps_tombstone_and_new_migration_down_up(database,lexi
         assert manage(store,"enqueue",document_id=doc,apply=True)["documents"]==1
     assert state(database,doc)["state"]=="pending"
     run(database,lexical_index)
-    migration=Path(__file__).resolve().parents[2]/"migrations/20261111000000_rag_lexical_jobs.sql"
-    script=migration.read_text(encoding="utf-8")
+    migration = "20261111000000_rag_lexical_jobs.sql"
     with database() as store:
-        store.run(script.split("-- migrate:down",1)[1])
-        store.run(script.split("-- migrate:up",1)[1].split("-- migrate:down",1)[0])
+        migrate_app(store.run, since=migration, down=True)
+        migrate_app(store.run, since=migration)
     assert state(database,doc) is None

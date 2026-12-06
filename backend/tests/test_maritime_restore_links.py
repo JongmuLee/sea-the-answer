@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import os
 import time
-from pathlib import Path
 from uuid import uuid4
 
 import psycopg
@@ -15,6 +14,7 @@ import pytest
 from api.store import Workspace
 from api.errors import ApiError
 from api.store.backups import BACKUP_TABLES, BackupStore
+from postgres_test_migrations import migrate_app
 
 
 ADMIN = {"id": "restore-admin", "username": "restore-admin", "name": "복구 테스트 관리자",
@@ -60,10 +60,8 @@ def postgres_dsn():
         admin.execute(sql.SQL("CREATE DATABASE {} TEMPLATE template0").format(sql.Identifier(name)))
         try:
             dsn = make_conninfo(source, dbname=name)
-            initial = Path(__file__).resolve().parents[2] / "migrations/20261013000000_init.sql"
-            up = initial.read_text(encoding="utf-8").split("-- migrate:up", 1)[1].split("-- migrate:down", 1)[0]
             with psycopg.connect(dsn) as setup:
-                setup.execute(up)
+                migrate_app(setup.execute)
                 setup.execute("""INSERT INTO users(id,username,name,role,password,active,version)
                     VALUES(%s,%s,%s,'admin','test-only',true,1)""",
                               (ADMIN["id"], ADMIN["username"], ADMIN["name"]))
@@ -112,7 +110,7 @@ def test_app_only_backup_remains_compatible_without_maritime_schema(postgres_dsn
     with Workspace(postgres_dsn) as db:
         snapshot = db.read_backup(ADMIN, tmp_path, saved["id"])
         assert snapshot["version"] == 2
-        assert set(snapshot["tables"]) == set(BACKUP_TABLES)
+        assert set(snapshot["tables"]) == {*BACKUP_TABLES, "document_extractions"}
         db.run("UPDATE ships SET body=%s WHERE id='ship-1'", (Jsonb(ship(name="Changed")),))
     result = restore(postgres_dsn, tmp_path, saved)
     assert result["ok"] and "maritimeLinks" not in result and "warnings" not in result
@@ -155,7 +153,7 @@ def test_restore_preserves_only_explicit_links_and_keeps_source_rows(postgres_ds
     with Workspace(postgres_dsn) as db:
         assert db.all("SELECT * FROM maritime_data.vessels ORDER BY vessel_id") == before
         snapshot = db.read_backup(ADMIN, tmp_path, saved["id"])
-        assert set(snapshot["tables"]) == set(BACKUP_TABLES)
+        assert set(snapshot["tables"]) == {*BACKUP_TABLES, "document_extractions"}
         audit = db.one("SELECT detail FROM audit WHERE action='전체 복구'")["detail"]
         assert audit["maritimeLinks"] == result["maritimeLinks"]
 
@@ -208,7 +206,8 @@ def test_failed_restore_rolls_back_public_data_and_maritime_fk_changes(postgres_
     original_run = Workspace.run
 
     def fail_ship_insert(self, query, params=()):
-        if query.startswith("INSERT INTO ships("):
+        statement = query.as_string(self.db) if isinstance(query, sql.Composable) else query
+        if statement.startswith('INSERT INTO "ships"('):
             raise RuntimeError("simulated restore insertion failure")
         return original_run(self, query, params)
 
