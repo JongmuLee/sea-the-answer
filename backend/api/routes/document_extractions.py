@@ -1,4 +1,4 @@
-"""Administrator-only intake and review of CPU Docling extraction jobs."""
+"""Administrator-only intake and review of Docling extraction jobs."""
 
 import base64
 import os

@@ -682,6 +682,7 @@ class RegionReader:
     def read_batch(self, images):
         from PIL import ImageOps
         from docling.models.inference_engines.vlm import VlmEngineInput
+        from docling_device import CudaExtractionError
         import torch
         model = self.formula
         requests = [VlmEngineInput(image=ImageOps.expand(im.convert("RGB"), border=8, fill="white"),
@@ -702,6 +703,8 @@ class RegionReader:
         if outputs is None:
             if self.device == "cuda":
                 torch.cuda.empty_cache()
+                if len(images) == 1:
+                    raise CudaExtractionError("CUDA_OUT_OF_MEMORY")
             if len(images) == 1:
                 return [""]
             split = len(images)//2

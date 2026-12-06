@@ -9,6 +9,7 @@ import { createViews } from '../views';
 import { btn, badge, notice, empty, dateText, n, download, options } from '../components/common';
 import { extractPdf, pdfUploadForm, PDF_BYTE_LIMIT } from '../lib/pdf';
 import { documentSavePayload } from '../lib/document-save';
+import { filterDocumentList } from '../lib/document-list';
 import { toCsv } from '../lib/csv';
 import { uuid } from '../lib/id';
 import {ReportChooser, ReportPaper} from '../components/report-builder';
@@ -927,7 +928,8 @@ export function createWorkspace() {
   }
   function reprocessBatch() {
     requireAdmin();
-    openModal('기존 PDF 일괄 재처리', <ReprocessBatch documents={state.docs} api={api} />);
+    const documents = filterDocumentList(state.docs, state, 'admin');
+    openModal('PDF 일괄 재등록', <ReprocessBatch documents={documents} api={api} />);
   }
   async function reprocessDocument(revision) {
     requireAdmin();

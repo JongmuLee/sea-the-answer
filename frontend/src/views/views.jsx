@@ -16,6 +16,7 @@ import DatasetStatus from '../components/dataset-status';
 import VesselList from '../components/vessel-list';
 import {generationFailureMessage} from '../lib/generation-failure';
 import { DocumentExtraction, PendingPdfDocuments } from '../components/document-extractions';
+import { filterDocumentList } from '../lib/document-list';
 export function createMainViews(model, views) {
   const noop = () => {};
   const { api, state, canWrite, isAdmin, refreshPublishedDocuments } = model;
@@ -384,20 +385,8 @@ export function createMainViews(model, views) {
   function docsPage() {
     const previewRole = isAdmin() ? state.docPreviewRole || 'admin' : '';
     const managePdfs = previewRole === 'admin' && state.health?.pdfExtraction;
-    const q = state.docQuery.trim().toLowerCase(),
-      docs = state.docs
-        .filter(d => !previewRole || previewRole === 'admin' || d.accessRoles?.includes(previewRole))
-        .filter(
-          (d) =>
-            (state.docStatus === 'all' ||
-              (state.docStatus === 'active' ? !!d.active : !d.active)) &&
-            (state.docKind === 'all' || d.kind === state.docKind),
-        )
-        .filter((d) =>
-          (d.title + ' ' + d.reference + ' ' + d.sections.map((s) => s.text).join(' '))
-            .toLowerCase()
-            .includes(q),
-        );
+    const q = state.docQuery.trim().toLowerCase();
+    const docs = filterDocumentList(state.docs, state, previewRole);
     const rows = docs.length ? docs.map(d => (
       <div className="docrow" key={d.id}>
         <div className="docicon">{I('file')}</div>
@@ -482,7 +471,7 @@ export function createMainViews(model, views) {
               </h3>
               {isAdmin() ? (
                 <div className="actions document-list-actions">
-                  {managePdfs && btn('PDF 일괄 재처리', 'reprocessBatch', 'sm')}
+                  {managePdfs && btn('PDF 일괄 재등록', 'reprocessBatch', 'sm')}
                   <UiControl as="select" className="document-role-select" aria-label="역할별 문서 미리보기"
                     data-field="docPreviewRole" value={previewRole} onChange={noop}>
                     {options(documentRoles)}

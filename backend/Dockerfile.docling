@@ -1,8 +1,11 @@
 # syntax=docker/dockerfile:1
-FROM python:3.12-slim AS dependencies
+ARG DOCLING_RUNTIME=dependencies
+FROM python:3.12-slim AS base
 COPY --from=ghcr.io/astral-sh/uv:0.8 /uv /bin/uv
 ENV PATH=/opt/docling/bin:$PATH PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 COPY docling-requirements.txt /tmp/docling-requirements.txt
+
+FROM base AS dependencies
 RUN uv venv /opt/docling && uv pip install --python /opt/docling/bin/python --torch-backend=cpu \
     -r /tmp/docling-requirements.txt 'psycopg[binary]>=3.2,<4'
 
@@ -10,7 +13,12 @@ FROM dependencies AS models
 RUN docling-tools models download layout tableformer code_formula --output-dir /opt/models/docling && \
     python -c "import easyocr; easyocr.Reader(['ko','en'], gpu=False, model_storage_directory='/opt/models/docling/EasyOcr')"
 
-FROM dependencies AS worker
+FROM base AS cuda-dependencies
+RUN uv venv /opt/docling && uv pip install --python /opt/docling/bin/python --torch-backend=cu126 \
+    -r /tmp/docling-requirements.txt 'psycopg[binary]>=3.2,<4' && \
+    python -c "import torch; assert torch.version.cuda == '12.6', torch.__version__"
+
+FROM ${DOCLING_RUNTIME} AS worker
 WORKDIR /app
 COPY --from=models /opt/models /opt/models
 COPY api /app/backend/api

@@ -4,6 +4,8 @@ from multiprocessing import get_context
 from time import monotonic
 from uuid import uuid4
 
+from docling_device import CudaExtractionError, cuda_failure
+
 
 def worker(connection, pdf, models, device, forced, pages, options):
     from docling_extract import extract
@@ -12,7 +14,8 @@ def worker(connection, pdf, models, device, forced, pages, options):
         try:
             result = extract(pdf, models, device, forced, pages, notify=connection.send, **options)
         except (ValueError, RuntimeError, OSError, MemoryError) as exc:
-            connection.send({"event": "worker_failed", "code": type(exc).__name__})
+            fatal = cuda_failure(exc) if device == "cuda" else None
+            connection.send({"event": "worker_failed", "code": fatal or type(exc).__name__, "fatal_cuda": bool(fatal)})
             return
         connection.send({"event": "worker_finished", "peak_cuda_mib": result["peak_cuda_mib"]})
 
@@ -49,6 +52,7 @@ def extract_bounded(pdf, models, device, forced, pages=None, corrections=None, *
         process.start()
         sending.close()
         page, stage, reason, finished = None, "startup", None, False
+        fatal = None
         deadline = monotonic() + max(timeout, 180)
         try:
             while receiving.poll(max(0., deadline - monotonic())):
@@ -86,6 +90,8 @@ def extract_bounded(pdf, models, device, forced, pages=None, corrections=None, *
                     break
                 elif event == "worker_failed":
                     reason = "WORKER_FAILED:" + record["code"]
+                    if record["fatal_cuda"]:
+                        fatal = record["code"]
                     break
                 elif event == "run_started":
                     scan_seconds += record["text_layer_seconds"]
@@ -101,6 +107,9 @@ def extract_bounded(pdf, models, device, forced, pages=None, corrections=None, *
                 process.kill()
             process.join()
             process.close()
+        if fatal:
+            log("verification_failed", page=page, stage=stage, code=fatal)
+            raise CudaExtractionError(fatal)
         if not finished:
             if page is None:
                 raise RuntimeError(reason or "WORKER_EXIT_BETWEEN_PAGES")

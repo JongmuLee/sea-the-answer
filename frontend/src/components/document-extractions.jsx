@@ -7,7 +7,7 @@ import { UiText } from './ui-language';
 export const extractionPath = '/api/document-extractions';
 const states = { done: '완료', partial: '완료 · 일부 누락', failed: '실패', review: '확인 필요' };
 const phases = {
-  queued: '추출 대기', extracting: 'CPU Docling 추출 중', prepared: '청크 저장 대기',
+  queued: '추출 대기', extracting: 'Docling 추출 중', prepared: '청크 저장 대기',
   review: '이전 방식에서 접수한 작업', indexing: '검색 색인 중',
   extraction: 'PDF 추출', publication: '검색 반영',
 };
@@ -31,6 +31,8 @@ const warningLabels = {
   MISSING_TABLE_HEADERS: '표 머리글을 확인할 수 없습니다.',
   UNRESOLVED_TABLE_PANELS: '표의 열과 행이 연결되는 방식을 확인할 수 없습니다.',
   SOURCE_TEXT_LOSS: '원본의 일부 본문이 추출에서 누락되었습니다.',
+  CUDA_OUT_OF_MEMORY: 'GPU 메모리가 부족해 추출이 중단되었습니다.',
+  CUDA_UNAVAILABLE: 'PDF 추출 작업자가 GPU를 사용할 수 없습니다.',
   VERSION_CONFLICT: '처리 중 문서 또는 원본이 변경되었습니다.',
   INDEXING_FAILED: '검색 색인 재시도 횟수를 초과했습니다.',
   HUMAN_TRANSCRIPTION: '관리자가 원본을 보고 교정했습니다.',
@@ -102,14 +104,28 @@ export function PendingPdfDocuments({ api, onPublished, documents, query, kind, 
 }
 
 export function ReprocessBatch({ documents, api }) {
-  const [selected, setSelected] = useState({});
+  const [selected, setSelected] = useState(() => new Set());
   const [statuses, setStatuses] = useState({});
   const [busy, setBusy] = useState(false);
   const eligible = documents.filter(doc => doc.hasPdf && doc.currentRevision);
+  const available = eligible.filter(doc => !statuses[doc.id]?.submitted);
+  const selection = available.filter(doc => selected.has(doc.id));
+  const allSelected = selection.length > 0 && selection.length === available.length;
+
+  function selectDocument(id, checked) {
+    setSelected(current => {
+      const next = new Set(current);
+      if (checked) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }
+
   async function submit() {
+    if (busy || selection.length === 0) return;
     setBusy(true);
     try {
-      for (const doc of eligible.filter(doc => selected[doc.id] && !statuses[doc.id]?.submitted)) {
+      for (const doc of selection) {
         const id = statuses[doc.id]?.id || 'extract-' + uuid();
         try {
           await api.request(extractionPath, { id, revision: doc.id });
@@ -121,16 +137,27 @@ export function ReprocessBatch({ documents, api }) {
     } finally { setBusy(false); }
   }
   return <div>
-    {eligible.length === 0 && <p><UiText>원본 PDF가 있는 현재 개정이 없습니다.</UiText></p>}
+    {eligible.length === 0 ? <p><UiText>현재 문서 목록 조건에 맞는 재등록 대상이 없습니다.</UiText></p> : <>
+      <p className="small muted"><UiText>현재 문서 목록 조건에 맞는 PDF를 재등록합니다.</UiText></p>
+      <div className="status-line">
+        <label><input type="checkbox" checked={allSelected} disabled={busy || available.length === 0}
+          ref={input => { if (input) input.indeterminate = selection.length > 0 && !allSelected; }}
+          onChange={event => setSelected(event.target.checked ? new Set(available.map(doc => doc.id)) : new Set())} />{' '}
+          <UiText>전체 선택</UiText></label>
+        <button type="button" className="btn sm" disabled={busy || selection.length === 0}
+          onClick={() => setSelected(new Set())}><UiText>선택 해제</UiText></button>
+        <span role="status"><UiText>선택</UiText> {selection.length} / {available.length}</span>
+      </div>
+    </>}
     {eligible.map(doc => <div className="status-line" key={doc.id}>
-      <label><input type="checkbox" checked={!!selected[doc.id]} disabled={busy || statuses[doc.id]?.submitted}
-        onChange={event => setSelected({ ...selected, [doc.id]: event.target.checked })} /> {doc.title}</label>
+      <label><input type="checkbox" checked={selected.has(doc.id)} disabled={busy || statuses[doc.id]?.submitted}
+        onChange={event => selectDocument(doc.id, event.target.checked)} /> {doc.title}</label>
       {statuses[doc.id]?.error && <span role="alert">{statuses[doc.id].error}</span>}
-      {statuses[doc.id]?.submitted && <span role="status"><UiText>재처리 접수 완료</UiText></span>}
+      {statuses[doc.id]?.submitted && <span role="status"><UiText>재등록 접수 완료</UiText></span>}
     </div>)}
     <button type="button" className="btn primary mt" onClick={submit}
-      disabled={busy || !eligible.some(doc => selected[doc.id] && !statuses[doc.id]?.submitted)}>
-      <UiText>선택 문서 재처리</UiText>
+      disabled={busy || selection.length === 0}>
+      <UiText>선택 문서 재등록</UiText>
     </button>
   </div>;
 }

@@ -22,6 +22,7 @@ from docling_math import (RegionReader, UnverifiedRuledTables, native_chunks, na
                           prepare_numbered_grids)
 from docling_native import NativeFonts
 from docling_checkpoint import digest, read_page, write_json
+from docling_device import CudaExtractionError, cuda_failure
 from docling_source import pdf_digest, pdf_input, size_and_header
 
 
@@ -119,7 +120,7 @@ def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_
     if not models.is_dir():
         raise ValueError("MODEL_DIRECTORY_MISSING")
     if device == "cuda" and not torch.cuda.is_available():
-        raise ValueError("CUDA_UNAVAILABLE")
+        raise CudaExtractionError("CUDA_UNAVAILABLE")
     if device == "cuda":
         torch.cuda.reset_peak_memory_stats()
     else:
@@ -178,6 +179,10 @@ def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_
         finally:
             settings.debug.profile_pipeline_timings = previous
         if result.status.value != "success" or set(result.document.pages) != set(numbers):
+            if device == "cuda":
+                for error in result.errors:
+                    if code := cuda_failure(error.error_message):
+                        raise CudaExtractionError(code)
             raise ValueError("INCOMPLETE_CONVERSION")
         timings = {k: round(float(v.total()), 3) for k,v in result.timings.items()
                           if k in ("layout", "table_structure", "ocr", "doc_enrich")}
@@ -270,7 +275,7 @@ def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_
                     tick = perf_counter()
                     with closing(source[number-1]) as page:
                         native_grid = native_ruled_page(page, number, mappings, ruled)
-                        if (not native_grid and device == "cpu" and not accurate_tables and ruled.cache_info().currsize
+                        if (not native_grid and not accurate_tables and ruled.cache_info().currsize
                                 and ruled() and not has_table_image(page, ruled(), FPDF_PAGEOBJ_IMAGE)):
                             verified_grids = prepare_numbered_grids(page, mappings(), ruled())
                     grid_seconds = perf_counter() - tick
@@ -292,7 +297,9 @@ def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_
                         tick = perf_counter()
                         try:
                             candidate, stages = convert([number], False, False)
-                        except (RuntimeError, ValueError, MemoryError):
+                        except (RuntimeError, ValueError, MemoryError) as exc:
+                            if device == "cuda" and cuda_failure(exc):
+                                raise
                             candidate = None
                         layout_seconds = perf_counter() - tick
                         if candidate is not None:
@@ -313,8 +320,8 @@ def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_
                         tick = perf_counter()
                         try:
                             doc, full_stages = convert(group, use_ocr)
-                        except (RuntimeError, ValueError, MemoryError):
-                            if len(group) == 1:
+                        except (RuntimeError, ValueError, MemoryError) as exc:
+                            if len(group) == 1 or (device == "cuda" and cuda_failure(exc)):
                                 raise
                             emit("stage_failed", stage="conversion", pages=group, code="BATCH_FALLBACK")
                             group = [number]
@@ -338,6 +345,8 @@ def extract(pdf, models, device, forced, pages=None, corrections=None, *, batch_
                         else:
                             blocks, review, errors = chunks_from_layout(doc)
             except (ValueError, RuntimeError, OSError, MemoryError) as exc:
+                if device == "cuda" and (code := cuda_failure(exc)):
+                    raise CudaExtractionError(code) from exc
                 blocks, review, errors = [], set(), {"PAGE_PROCESSING_FAILED:" + type(exc).__name__}
             structure_seconds = perf_counter()-structure_start if structure_start is not None else 0.
             page_times[number] = {"seconds": round(perf_counter()-start_page, 3),

@@ -1,4 +1,4 @@
-"""Process PostgreSQL PDF jobs in the separate CPU extraction environment."""
+"""Process PostgreSQL PDF jobs in the separate Docling environment."""
 
 from contextlib import closing
 import os
@@ -15,6 +15,7 @@ from pypdfium2 import PdfDocument, PdfiumError
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from docling_device import CudaExtractionError
 from docling_watchdog import extract_bounded
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from api.docling_review import BLANK_SOURCE_PAGE
@@ -59,16 +60,18 @@ def copy_verified_source(db, job, pdf):
         raise ValueError("SOURCE_CHANGED")
 
 
-def extract(db, job, models):
+def extract(db, job, models, device="cpu"):
     body = job["body"]
     page = body.get("requestedPage")
     with TemporaryDirectory() as directory:
         pdf = Path(directory) / "source.pdf"
         copy_verified_source(db, job, pdf)
         db.commit()
-        result = extract_bounded(pdf, models, "cpu", [page] if page and body.get("forceOcr") else [],
-                                 pages=[page] if page else None, batch_size=1, timeout=180,
+        result = extract_bounded(pdf, models, device, [page] if page and body.get("forceOcr") else [],
+                                 pages=[page] if page else None, batch_size=1, page_batch_size=1, timeout=180,
                                  progress=Path(directory) / "progress.jsonl", salvage_loss=True)
+    print(f"PDF extraction {job['id']} device={device} pages={len(result['pages'])} "
+          f"peak_cuda_mib={result['peak_cuda_mib']}", flush=True)
     if page:
         previous = job["result"]
         prior_pipeline = previous["pipeline"].replace("docling-structure-v10/", "docling-structure-v10.1/", 1)
@@ -148,19 +151,21 @@ def reconcile_blank_pages(db):
     return True
 
 
-def process_one(db, models):
+def process_one(db, models, device="cpu"):
     job = claim(db)
     if not job:
         return False
     body = job["body"]
     try:
         try:
-            result = extract(db, job, models)
+            result = extract(db, job, models, device)
             state = "prepared"
         except (OSError, ValueError, RuntimeError, MemoryError) as exc:
             code = str(exc)
-            body["error"] = code if code in {"SOURCE_MISSING", "SOURCE_CHANGED", "PIPELINE_CHANGED",
-                                            "INVALID_PDF", "INVALID_PAGE_RANGE"} else "EXTRACTION_FAILED"
+            body["error"] = code if isinstance(exc, CudaExtractionError) or code in {
+                "SOURCE_MISSING", "SOURCE_CHANGED", "PIPELINE_CHANGED", "INVALID_PDF", "INVALID_PAGE_RANGE",
+            } else "EXTRACTION_FAILED"
+            print(f"PDF extraction {job['id']} device={device} failed code={body['error']}", flush=True)
             body["failurePhase"] = "extraction"
             state, result = "failed", job["result"]
         db.execute("""UPDATE document_extractions SET state=%s,body=%s,result=%s,
@@ -174,12 +179,33 @@ def process_one(db, models):
     return True
 
 
+def check_worker_device(device):
+    if device == "cpu":
+        return "cpu"
+    if device != "cuda":
+        raise SystemExit("HAEDAP_DOCLING_DEVICE must be cpu or cuda.")
+
+    import torch
+
+    if not torch.version.cuda:
+        raise SystemExit("CUDA_UNAVAILABLE: this worker image has CPU-only PyTorch.")
+    if not torch.cuda.is_available():
+        raise SystemExit("CUDA_UNAVAILABLE: PyTorch cannot access an NVIDIA GPU. Check Docker GPU access and the driver.")
+    try:
+        gpu = torch.cuda.get_device_properties(0)
+    except RuntimeError as exc:
+        raise SystemExit(f"CUDA_UNAVAILABLE: {exc}") from exc
+    return f"cuda torch_cuda={torch.version.cuda} gpu={gpu.name} vram_mib={gpu.total_memory // (1024**2)}"
+
+
 if __name__ == "__main__":
     models = Path(os.environ["HAEDAP_DOCLING_MODELS"])
+    device = os.getenv("HAEDAP_DOCLING_DEVICE", "cpu")
+    print(f"Docling PDF worker device={check_worker_device(device)}", flush=True)
     while True:
         try:
             with psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row, connect_timeout=5) as connection:
-                if process_one(connection, models) or reconcile_blank_pages(connection):
+                if process_one(connection, models, device) or reconcile_blank_pages(connection):
                     continue
         except psycopg.Error:
             print("PDF extraction queue temporarily unavailable", flush=True)
