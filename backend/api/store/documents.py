@@ -30,14 +30,14 @@ class DocumentStore:
         return row["body"] if row else {"scope": "all", "status": "active", "revision": 0}
 
     def can_read_document(self, user: dict, doc_id: str) -> bool:
-        row = self.one("SELECT id FROM documents WHERE id=%s", (doc_id,))
+        row = self.one("SELECT id FROM documents WHERE id=%s AND NOT pending_index", (doc_id,))
         if not row:
             return False
         meta = self.document_meta(doc_id)
         return meta.get("status") != "deleted" and role_can_read_scope(user["role"], meta.get("scope", "all"))
 
     def documents(self, user: dict) -> list[dict]:
-        rows = self.all("SELECT * FROM documents ORDER BY active DESC,title,imported_at DESC")
+        rows = self.all("SELECT * FROM documents WHERE NOT pending_index ORDER BY active DESC,title,imported_at DESC")
         result = []
         for row in rows:
             if not self.can_read_document(user, row["id"]):
@@ -45,7 +45,7 @@ class DocumentStore:
             meta = self.document_meta(row["id"])
             sections = self.all("""SELECT c.id,c.heading,c.text,c.position,p.page FROM chunks c
                 LEFT JOIN chunk_pages p ON p.id=c.id WHERE c.document_id=%s ORDER BY c.position""", (row["id"],))
-            result.append({**{key: stamp(value) for key, value in row.items()}, "meta": meta,
+            result.append({**{key: stamp(value) for key, value in row.items() if key != "pending_index"}, "meta": meta,
                            **({"accessRoles": [role for role in DOCUMENT_ROLES
                                                if role_can_read_scope(role, meta.get("scope", "all"))]}
                               if user["role"] == "admin" else {}),
@@ -82,15 +82,15 @@ class DocumentStore:
         return [doc["id"] for doc in self.documents(user) if doc["active"]]
 
     @staticmethod
-    def _document_hash(raw: dict) -> str:
+    def _document_hash(raw: dict, *, reprocessing_key: str | None = None) -> str:
         normalized = {"id": raw["id"], "title": raw["title"], "kind": raw["kind"],
                       "url": raw.get("url"), "reference": raw["reference"], "version": raw["version"],
                       "reviewedAt": raw["reviewedAt"], "language": raw.get("language", "ko"),
-                      "sections": raw["sections"]}
+                      "sections": {"reprocessing": reprocessing_key} if reprocessing_key else raw["sections"]}
         payload = "haedap-chunk-v1\n" + json.dumps(normalized, ensure_ascii=False, separators=(",", ":"))
         return sha256(payload.encode("utf-8"))
 
-    def save_document(self, payload: dict) -> dict:
+    def save_document(self, payload: dict, *, reprocessing_key: str | None = None, stage=False, pdf_ref=None) -> dict:
         mode = payload.get("mode", "content")
         require(mode in ("content", "metadata"), "문서 저장 방식을 확인해 주세요.")
         if mode == "metadata":
@@ -104,7 +104,8 @@ class DocumentStore:
         logical_id = text(raw.get("id"), "문서 ID", 80)
         require(bool(re.fullmatch(r"[a-z0-9][a-z0-9-]*", logical_id)), "문서 ID가 올바르지 않습니다.")
         require(raw.get("kind") in ("official-summary", "onboard", "sample"), "문서 종류를 확인해 주세요.")
-        require(isinstance(raw.get("sections"), list) and 0 < len(raw["sections"]) <= 1500, "문서 절이 필요합니다.")
+        require(isinstance(raw.get("sections"), list) and raw["sections"]
+                and (reprocessing_key or len(raw["sections"]) <= 1500), "문서 절이 필요합니다.")
         for section in raw["sections"]:
             text(section.get("heading"), "절 제목", 200)
             text(section.get("text"), "본문", 20000)
@@ -121,23 +122,28 @@ class DocumentStore:
         if current and "expectedMetaRevision" in payload:
             require(self.document_meta(current["id"]).get("revision") == payload["expectedMetaRevision"],
                     "문서 정보가 변경되었습니다.", "VERSION_CONFLICT", 409)
-        digest = self._document_hash(raw)
+        # Only trusted extraction workflows supply this keyword after validation.
+        # Uploaded payload fields cannot select the hash namespace.
+        digest = self._document_hash(raw, reprocessing_key=reprocessing_key)
         revision_id = logical_id + "-" + digest[:16]
         unchanged = bool(current and current["hash"] == digest)
+        if unchanged and reprocessing_key:
+            return {"id": revision_id, "status": "unchanged"}
         existing_revision = self.one("SELECT id FROM documents WHERE id=%s", (revision_id,)) if not unchanged else None
         chunks = None
         if not unchanged and not existing_revision:
-            chunks = preprocess_sections(raw["sections"])
+            chunks = raw["sections"] if reprocessing_key else preprocess_sections(raw["sections"])
             require(bool(chunks), "전처리 후 검색할 본문이 없습니다. 원문을 확인해 주세요.")
-        if not unchanged:
-            self.run("UPDATE documents SET active=false WHERE logical_id=%s", (logical_id,))
+        if not unchanged and not stage:
+            self.run("UPDATE documents SET active=false WHERE logical_id=%s AND active", (logical_id,))
         if not unchanged and existing_revision:
-            self.run("UPDATE documents SET active=true WHERE id=%s", (revision_id,))
+            if not stage:
+                self.run("UPDATE documents SET active=true WHERE id=%s", (revision_id,))
         elif not unchanged:
             self.run("""INSERT INTO documents(id,logical_id,hash,title,kind,url,reference,version,
-                reviewed_at,language,active) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,true)""",
+                reviewed_at,language,active,pending_index) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                 (revision_id, logical_id, digest, title, raw["kind"], raw.get("url"), reference,
-                 version, reviewed, raw.get("language", "ko")))
+                 version, reviewed, raw.get("language", "ko"), not stage, stage))
             for position, chunk in enumerate(chunks, 1):
                 chunk_id = f"{revision_id}-{position}"
                 self.run("INSERT INTO chunks VALUES(%s,%s,%s,%s,%s)",
@@ -147,27 +153,54 @@ class DocumentStore:
                      "issuer": meta.get("issuer", ""), "issuedAt": meta.get("issuedAt", ""),
                      "revisedAt": meta.get("revisedAt", ""), "applicability": meta.get("applicability", ""),
                      "revision": int(datetime.now(timezone.utc).timestamp() * 1000)}
-        for old in self.all("SELECT id FROM documents WHERE logical_id=%s", (logical_id,)):
-            old_meta = self.document_meta(old["id"])
-            old_meta["scope"] = next_meta["scope"]
-            self.run("INSERT INTO document_meta VALUES(%s,%s) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
-                     (old["id"], Jsonb(next_meta if old["id"] == revision_id else old_meta)))
+        self.run("INSERT INTO document_meta VALUES(%s,%s) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
+                 (revision_id, Jsonb(next_meta)))
+        if not stage:
+            self.update_historical_scope(logical_id, revision_id, next_meta["scope"])
         file = payload.get("file")
-        if file:
+        if pdf_ref:
+            self.run("""INSERT INTO document_files(id,name,pdf_hash) VALUES(%s,%s,%s)
+                        ON CONFLICT(id) DO UPDATE SET name=excluded.name,pdf_hash=excluded.pdf_hash,base64=NULL""",
+                     (revision_id, *pdf_ref))
+        elif file:
             try:
                 raw_bytes = base64.b64decode(file["base64"], validate=True)
             except (ValueError, KeyError) as exc:
                 raise ApiError(400, "INVALID_INPUT", "PDF 형식을 확인해 주세요.") from exc
             require(len(raw_bytes) <= 25 * 1024 * 1024 and raw_bytes.startswith(b"%PDF-"), "PDF는 25MB 이하의 유효한 파일이어야 합니다.")
-            self.run("INSERT INTO document_files VALUES(%s,%s,%s) ON CONFLICT(id) DO UPDATE SET name=excluded.name,base64=excluded.base64",
+            self.run("""INSERT INTO document_files(id,name,base64) VALUES(%s,%s,%s)
+                        ON CONFLICT(id) DO UPDATE SET name=excluded.name,base64=excluded.base64,pdf_hash=NULL""",
                      (revision_id, str(file.get("name", "document.pdf"))[:200], file["base64"]))
         elif current:
-            old_file = self.one("SELECT name,base64 FROM document_files WHERE id=%s", (current["id"],))
-            if old_file:
-                self.run("INSERT INTO document_files VALUES(%s,%s,%s) ON CONFLICT(id) DO NOTHING",
-                         (revision_id, old_file["name"], old_file["base64"]))
+            self.run("""INSERT INTO document_files(id,name,base64,pdf_hash)
+                        SELECT %s,name,base64,pdf_hash FROM document_files WHERE id=%s
+                        ON CONFLICT(id) DO NOTHING""", (revision_id, current["id"]))
         enqueue(self, revision_id)
         return {"id": revision_id, "status": "unchanged" if unchanged else "updated" if current else "created"}
+
+    def update_historical_scope(self, logical_id, revision_id, scope):
+        for row in self.all("SELECT id FROM documents WHERE logical_id=%s AND NOT pending_index", (logical_id,)):
+            if row["id"] == revision_id:
+                continue
+            meta = self.document_meta(row["id"])
+            if meta.get("scope", "all") != scope:
+                self.run("INSERT INTO document_meta VALUES(%s,%s) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
+                         (row["id"], Jsonb({**meta, "scope": scope})))
+
+    def publish_staged_document(self, logical_id, revision_id, previous_id):
+        if previous_id:
+            self.run("UPDATE documents SET active=false WHERE id=%s", (previous_id,))
+        self.run("UPDATE documents SET active=true,pending_index=false WHERE id=%s", (revision_id,))
+        self.update_historical_scope(logical_id, revision_id, self.document_meta(revision_id)["scope"])
+
+    def discard_staged_document(self, revision_id):
+        if not self.one("SELECT id FROM documents WHERE id=%s AND pending_index FOR UPDATE", (revision_id,)):
+            return
+        self.run("DELETE FROM chunk_pages WHERE id IN (SELECT id FROM chunks WHERE document_id=%s)", (revision_id,))
+        self.run("DELETE FROM chunks WHERE document_id=%s", (revision_id,))
+        self.run("DELETE FROM document_meta WHERE id=%s", (revision_id,))
+        self.run("DELETE FROM document_files WHERE id=%s", (revision_id,))
+        self.run("DELETE FROM documents WHERE id=%s", (revision_id,))
 
     def _save_document_metadata(self, payload: dict) -> dict:
         """Update only metadata; stored chunks must never be treated as source text."""
@@ -202,22 +235,20 @@ class DocumentStore:
                      "revision": max(int(datetime.now(timezone.utc).timestamp() * 1000),
                                      old_meta.get("revision", 0) + 1)}
         # Preserve the existing policy: access scope applies to historical revisions too.
-        for row in self.all("SELECT id FROM documents WHERE logical_id=%s", (logical_id,)):
-            meta = self.document_meta(row["id"])
-            meta["scope"] = next_meta.get("scope", "all")
-            self.run("INSERT INTO document_meta VALUES(%s,%s) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
-                     (row["id"], Jsonb(next_meta if row["id"] == current["id"] else meta)))
+        self.run("INSERT INTO document_meta VALUES(%s,%s) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
+                 (current["id"], Jsonb(next_meta)))
+        self.update_historical_scope(logical_id, current["id"], next_meta.get("scope", "all"))
         return {"id": current["id"], "status": "updated"}
 
     def delete_document(self, doc_id: str) -> dict:
-        row = self.one("SELECT id,logical_id,active FROM documents WHERE id=%s", (doc_id,))
+        row = self.one("SELECT id,logical_id,active FROM documents WHERE id=%s FOR UPDATE", (doc_id,))
         require(row and row["active"], "문서를 찾을 수 없습니다.", "VERSION_CONFLICT", 409)
         for item in self.all("SELECT id FROM documents WHERE logical_id=%s", (row["logical_id"],)):
             meta = self.document_meta(item["id"])
             meta["status"] = "deleted"
             self.run("INSERT INTO document_meta VALUES(%s,%s) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
                      (item["id"], Jsonb(meta)))
-        self.run("UPDATE documents SET active=false WHERE logical_id=%s", (row["logical_id"],))
+        self.run("UPDATE documents SET active=false WHERE logical_id=%s AND active", (row["logical_id"],))
         return {"id": doc_id}
 
     def search(self, user: dict, question: str, kind: str = "all", document_ids: list[str] | None = None) -> list[dict]:

@@ -105,11 +105,12 @@
 
 ### 문서 등록
 
-- PDF는 최대 25MB, 1,000페이지를 지원합니다. 브라우저 안의 PDF.js로 추출하고 원본과 페이지 번호를 함께 저장합니다. 업로드 문서는 외부 서비스로 전송하지 않습니다.
-- 문서 등록·개정·삭제는 관리자 전용입니다. 추출 결과를 확인하고 **저장**하면 PostgreSQL에 저장된 문서가 목록에 반영됩니다. 검색 색인은 별도로 진행됩니다.
-- 여러 PDF는 **문서 → PDF 일괄 등록**에서 선택하세요. 공통 문서 종류·언어·발행기관을 **선택 파일에 적용**한 뒤 파일별 문서명·버전·조항·열람 범위를 확인하세요. **추출 본문 미리보기**에서 페이지별 본문과 빈 페이지를 확인할 수 있습니다.
-- 확인란을 체크하고 **선택 파일 저장**을 누르면 입력을 마친 파일부터 차례로 저장합니다. 창을 열어 둔 채 파일별 결과를 확인하세요. **실패 파일 재시도**는 같은 작업의 문서 ID를 사용합니다. 창을 닫고 새로 파일을 선택하면 새 등록이므로, 응답이 끊긴 경우 먼저 기존 창에서 재시도하거나 목록을 확인하세요.
-- 스캔 PDF의 OCR은 포함하지 않습니다. 텍스트 없는 페이지를 안내합니다. OCR 처리된 PDF를 사용하거나 페이지별 본문을 입력하세요.
+- 기본 Docker 실행에서는 PDF를 파일당 최대 100MB(104,857,600바이트), 1,000페이지까지 접수합니다. **PDF 등록 → PDF 선택 → 저장**으로 원본과 메타데이터를 먼저 접수합니다. CPU 작업자가 서버에서 Docling으로 추출하고 필요할 때 한영 OCR을 사용합니다. Docling 작업자가 없는 PDF.js 등록은 파일당 25MB까지 지원합니다.
+- 여러 PDF는 **문서 → PDF 일괄 등록**에서 선택하세요. 파일별 문서명·버전·조항·열람 범위를 입력하고 **선택 파일 등록**을 누릅니다. 첫 개정이 완성되기 전에는 문서 목록의 해당 PDF에서 상태를 보고 **열기**로 작업 상세와 원본을 확인할 수 있습니다.
+- 관리자는 **PDF 등록상세**에서 물리 페이지의 원본 PDF, 표와 수식이 보존된 청크, 경고 및 오류를 확인합니다. **이 쪽 재추출**, **이 쪽 OCR 재시도**, **이 쪽 교정**을 사용할 수 있습니다. 교정에는 원본에서 확인한 해당 페이지 전체를 본문·표·수식 형식으로 입력합니다.
+- 등록 후에는 사용할 수 있는 청크를 자동으로 저장하고 OpenSearch와 Chroma에 색인합니다. 등록된 문서에서 **열기 → PDF 등록상세**를 누르면 해당 문서의 작업 상태, 두 엔진의 색인 결과, 누락된 물리 페이지와 사유를 확인할 수 있습니다. 원본에서 빈 쪽으로 확인된 페이지는 누락 건수에서 제외되고, 페이지 선택과 원본 열기는 계속 사용할 수 있습니다. 같은 페이지에 오류가 있어도 원본 위치로 구분하고 검증한 수식·표·본문은 반영합니다.
+- 기존 문서는 현재 개정 상세에서 **PDF 재등록**을 누릅니다. 여러 문서는 목록의 **관리자** 선택 옆 **PDF 일괄 재등록**을 열고 개별로 고르거나 **전체 선택**을 누른 뒤 **선택 문서 재등록**을 누릅니다. 전체 선택은 현재 문서 목록의 검색어·종류·상태 조건에 맞고 원본 PDF가 있는 현재 개정을 대상으로 합니다. 기존 개정은 양쪽 색인이 끝날 때까지 계속 검색되며, 새 작업이 실패하면 기존 개정을 유지합니다. 등록상세에서 한 페이지를 교정하거나 다시 추출하면 그 쪽의 결과만 반영합니다.
+- 별도 Docling 작업자가 없는 구성에서는 브라우저 PDF.js 등록과 수동 원문 입력을 사용할 수 있습니다. PDF.js는 스캔 페이지를 OCR하지 않습니다.
 - 본문의 `--- PAGE 7 ---`은 원본 PDF의 물리적인 7번째 페이지입니다. 인쇄된 쪽번호와 다를 수 있습니다.
 - 첫 페이지 구분자 앞에 적은 본문도 보존하며 페이지 번호는 미지정으로 처리합니다. 해당 본문의 실제 페이지를 알고 있다면 앞에 구분자를 추가하세요. 긴 본문은 문단·문장·줄·공백 경계를 우선해 나누지만, 공백도 없는 매우 긴 문자열은 길이 제한에 따라 나눕니다.
 - 문서명, 버전, 발행기관, 발행일, 개정일, 조항, 적용 조건, 열람 범위를 입력합니다. 표 구조와 조항의 자동 인식은 보장하지 않으므로 추출 내용을 원본과 대조합니다.
@@ -121,6 +122,25 @@
 - 본문을 개정할 때 새 파일을 선택하지 않으면 기존 PDF를 유지하므로, 입력한 본문과 PDF가 일치하는지 확인하세요. 전처리 후 검색할 본문이 없으면 저장을 거부하고 기존 문서를 유지합니다.
 - ‘사용 중’은 내부에서 지정한 적용 버전입니다. 외부 최신 규정 자동 확인 기능은 아닙니다.
 - DOCX·PPT·일반 텍스트 파일 등록은 아직 지원하지 않습니다(계획: [`plans/2026-10-08-team-module-integration.md`](plans/2026-10-08-team-module-integration.md)).
+
+### PDF 작업자의 CPU·GPU 전환
+
+기본 Compose는 CPU를 사용합니다. Windows에서 NVIDIA GPU를 사용하려면 Docker Desktop의 WSL 2 엔진과 CUDA 12.6을 지원하는 NVIDIA 드라이버가 필요합니다. 앱이 실행 중인 상태에서 저장소 루트에서 다음 명령을 실행하면 PDF 작업자만 전환합니다. 기존에 Compose 프로젝트 이름, `--env-file` 또는 추가 파일을 지정해 실행했다면 같은 옵션을 함께 사용하세요.
+
+```powershell
+# GPU로 전환
+docker compose -f compose.yaml -f compose.docling-gpu.yaml up -d --no-deps --build docling-worker
+# 장치와 작업별 GPU 최대 사용량 확인
+docker compose logs --tail 40 docling-worker
+# CPU로 전환
+docker compose -f compose.yaml up -d --no-deps --build docling-worker
+```
+
+GPU 모드에서도 등록·재등록 버튼과 **PDF 등록상세**를 그대로 사용합니다. GPU 모드를 유지하면서 전체 앱을 다시 실행할 때도 `-f compose.yaml -f compose.docling-gpu.yaml`을 지정하세요. CPU와 GPU에서 페이지 배치와 수식 배치는 각각 1입니다. 전환으로 중단된 작업은 새 작업자가 같은 원본부터 다시 추출합니다. 진행 중인 PDF가 끝난 뒤 전환하면 같은 페이지를 다시 처리하는 시간을 줄일 수 있습니다.
+
+로그에 `CUDA_UNAVAILABLE`이 나오면 GPU가 작업자에 연결됐는지 확인하세요. 시작 단계에서 CUDA를 쓸 수 없는 경우 등록 요청은 대기열에 남습니다. 실행 중 GPU 메모리가 부족하거나 GPU 수식 처리의 컴파일러를 찾지 못하면 **PDF 등록상세**에 실패 사유가 표시됩니다. GPU 설정을 복구하거나 CPU로 전환한 뒤 같은 상세 창에서 **PDF 추출 재시도**를 실행할 수 있습니다. [Docker Desktop의 Windows GPU 지원](https://docs.docker.com/desktop/features/gpu)
+
+추출 파이프라인 버전을 올리는 첫 실행에는 개정 검증과 게시를 맡는 `rag-worker`도 함께 빌드하세요. GPU로 운영 중이면 `docker compose -f compose.yaml -f compose.docling-gpu.yaml up -d --build`를, CPU로 운영 중이면 `docker compose up -d --build`를 사용합니다. 이후 장치만 바꿀 때에는 위의 `docling-worker` 전환 명령을 사용합니다. 기존 문서는 **PDF 재등록**을 누르면 새 파이프라인으로 처리됩니다.
 
 DB가 비어 있으면 첫 요청 때 `backend/knowledge/seed.json`의 기존 문서 10건과 `mepc-2026.json`의 MEPC 문서 10건이 등록됩니다. 기존 10건은 제목이 `(테스트용)`으로 시작하며 제목 끝의 `(가상)` 표시는 제거했습니다. 문서 본문의 가상 데이터 설명은 유지합니다.
 
@@ -261,7 +281,7 @@ Docker Desktop 백엔드라면 주소를 `http://host.docker.internal:11434/v1`�
 
 - **백업 만들기**: 문서·PDF·운항·보고서·계정 및 권한·질의·로그·승인·앱 설정을 JSON으로 DB 옆 `backups` 폴더에 보관합니다.
 - **해사 데이터 사용 시**: 앱 JSON 백업은 MRV·합성 Noon·출처·품질 테이블이나 원본 파일을 포함하지 않습니다. PostgreSQL과 원본 파일을 별도로 백업하세요. 앱 복구 후 기존 선박 연결은 동일한 식별정보가 확인된 경우만 유지되고, 누락·불일치는 연결 해제 건수로 기록됩니다. 원본 해사 데이터는 남습니다.
-- **파일 보관 / 가져오기**: 다른 저장장치에 보관할 파일을 내려받고, 100MB 이하의 전체 백업을 목록에 추가합니다(형식·체크섬 검증).
+- **파일 보관 / 가져오기**에서 다른 저장장치에 보관할 파일을 내려받습니다. 새 PDF 원본이 포함된 전체 백업은 ZIP이며 최대 2GB까지 가져올 수 있습니다. 기존 전체 백업 JSON은 최대 100MB까지 가져올 수 있습니다. 가져온 파일은 형식과 체크섬을 확인한 뒤 목록에 추가됩니다.
 - **복구**: 선택한 시점으로 현재 데이터를 교체합니다. 복구 직전 자동 백업, 트랜잭션 복구, 검색 인덱스 재생성, 모든 세션 무효화를 수행합니다. 복구 시점에 유효한 개인 계정으로 다시 로그인합니다.
 - **자동 백업**: 기본 하루 1회(UTC 날짜 기준, 서버 실행 중 1분마다 확인). 관리 화면에서 끌 수 있고 자동 삭제는 하지 않습니다.
 - `.env`는 백업에 포함되지 않으니 별도로 보관합니다.
@@ -545,7 +565,7 @@ Chroma 장애 시 저장된 원문은 유지됩니다. 성공한 배치는 남�
 임의 `down -v`나 볼륨 삭제로 이전하지 마세요. 이미지 모델을 바꾸려면 코드/고정 revision과 잠금 의존성을 함께 검토하고 빌드하세요.
 호스트 개발은 기존 prepare를 유지합니다. 이미지의 런타임은 offline 환경이므로 prepare를 다시 실행할 필요가 없습니다.
 
-앱 JSON 백업에는 작업·벡터가 들어가지 않습니다. 복원 후 활성 문서 전체를 enqueue하거나 수동 index로 복구하세요.
+앱 전체 백업에는 PDF 추출 작업과 원본이 들어가며, Chroma 벡터와 벡터 색인 대기열은 별도로 관리합니다. 복원 후 벡터를 다시 만들려면 활성 문서 전체를 enqueue하거나 수동 index를 실행하세요.
 기존 문서·모델 변경을 자동 전체 스캔하지 않는 것은 원치 않는 대량 CPU 사용을 막기 위한 운영 경계입니다.
 
 ## 화면 개선 사용법 (2026-11-09)
@@ -593,3 +613,112 @@ Docker 실행에는 별도의 `npm run build`가 필요 없다. 반드시 수정
 ### 통합 질문에서 보고서 이어 작성하기
 
 “25일은 빼고 거리와 연료 합계도 알려 줘”처럼 수정과 조회를 함께 요청할 수 있습니다. “25일을 빼면 얼마야? 초안은 그대로 둬”는 가정한 결과만 보여 줍니다. 복사본을 작성한 뒤에는 “원본 보고서의 비고에 ‘점검 완료’라고 적어 줘”처럼 대상을 지정하세요. 어느 시각을 정정할지 묻는 안내에는 “이안”처럼 항목만 답해도 됩니다.
+
+
+## 원본 PDF 한 건 재처리
+
+관리자가 저장된 원본 PDF를 다시 읽고, 검토한 검색 청크를 같은 논리 문서의 새 개정으로 저장하는 오프라인 명령이다. 기본 Docker UI에서도 단일·일괄 등록과 재처리에 Docling을 사용한다. 기존 색인 명령은 **현재 저장된 청크**로 검색 인덱스를 복구한다.
+
+**1. 추출 환경 준비.** 저장소 루트의 PowerShell에서 한 번 실행한다. 첫 준비에 인터넷과 디스크 공간이 필요하다. 다운로드 대상은 모델과 패키지이며 문서 처리는 로컬에서 실행한다.
+
+```powershell
+uv venv --python 3.12 .verification/docling-env
+$py = ".verification/docling-env/Scripts/python.exe"
+$models = ".verification/docling-models"
+uv pip install --python $py --torch-backend cpu -r backend/docling-requirements.txt
+& .verification/docling-env/Scripts/docling-tools.exe models download layout tableformer code_formula --output-dir $models
+& $py -c "import easyocr; easyocr.Reader(['ko','en'], gpu=False, model_storage_directory='.verification/docling-models/EasyOcr')"
+```
+
+Linux에서는 가상환경 실행 파일이 `bin/python`, `bin/docling-tools`다. GPU 서버에서는 추출 전용 가상환경에 설치할 때 서버 드라이버가 지원하는 CUDA용 torch·torchvision 조합을 선택하고 `python -c "import torch; print(torch.cuda.is_available())"`가 `True`인지 확인한다. 추출 명령에 `--device cuda`를 지정한다. CPU가 기본이다. JSON의 `seconds`와 `peak_cuda_mib`는 이 추출 프로세스에서 측정한다. Qwen과 자원을 공유하는 서버에서는 같은 질문의 지연과 전체 GPU 메모리도 함께 측정한다.
+
+**2. 원본 내보내기.** 현재 코드를 포함한 backend 이미지가 필요하다(`docker compose build backend`). 검색 가능한 문서 ID 끝의 해시를 추측하지 말고 DB의 `documents.logical_id`를 지정한다. 원본과 추출문이 기록되므로 작업 디렉터리는 관리자만 접근할 수 있게 준비한다. Linux에서는 컨테이너 사용자 UID 10001에도 이 디렉터리 쓰기 권한이 필요하다.
+
+```powershell
+$id = "논리-문서-id"
+$admin = "관리자아이디"
+New-Item -ItemType Directory -Force .verification/docling-work | Out-Null
+$run = @("compose","run","--rm","--no-deps","-v","./scripts:/app/scripts:ro","-v","./.verification/docling-work:/review","backend","python","/app/scripts/reprocess_document.py","--username",$admin,"--document-id",$id,"--work-dir","/review/job")
+docker @run --export
+```
+
+명령마다 활성 관리자 비밀번호를 입력한다. 최초 비밀번호 변경을 완료한 계정이 필요하다. `job`은 아직 없는 폴더여야 한다. 원본 PDF와 검토 시작 시점의 개정·메타데이터 정보가 들어간다.
+
+**3. 추출 및 원본 대조.**
+
+```powershell
+$job = ".verification/docling-work/job"
+& $py scripts/docling_extract.py --pdf "$job/source.pdf" --models $models --output "$job/extraction.json"
+docker @run
+```
+
+텍스트층이 있는 페이지에서는 검출한 표와 본문 수식의 좌표에 복원 결과를 넣고 주변 본문은 원본 문자층에서 가져온다. 깨진 글자는 해당 영역을 읽는다. 텍스트층이 비어 있거나 `--ocr-page`로 지정한 페이지는 전체 OCR을 사용한다. `page_timings`에서 물리 페이지별 처리 시간(초), 전체 OCR 여부, 레이아웃·표 분석, 글자 OCR 및 수식 인식 시간을 확인할 수 있다. `conversion_stages`의 시간은 `conversion`에 포함된다.
+
+단건 추출은 출력 파일 옆에 `*.progress.jsonl`을 기록한다. `Get-Content <로그경로> -Wait -Tail 5`로 현재 단계와 완료 상태를 확인한다. 마지막 실행의 `page_started` 뒤에 `page_finished`가 없으면 해당 쪽은 처리 도중 중단됐다. `failed`는 적용을 막는 오류이고, `review_needed`는 원본과 대조할 항목이 있는 쪽이다. 여러 쪽을 한 번에 변환한 시간은 로그의 `stage_finished`에 범위 전체 값으로 남는다. `--checkpoint <폴더>`를 사용하면, 중단 후 같은 명령에서 같은 원본·처리 버전·실행 옵션의 완료 페이지를 재사용한다. 최종 출력이 이미 생성됐다면 재시도 시 새 출력 파일명을 지정한다.
+
+`extraction.json`의 `chunks`, `review`, `errors`를 물리 페이지 기준으로 대조한다. 표는 기준값·부등호·단위·지수가 같은 행에 있는지 확인한다. 본문 수식은 근호와 분모 범위, 첨자, 중복 식과 단위 해석을 확인한다. 사각형이나 PUA 문자가 없어도 OCR이 틀릴 수 있다. `--ocr-page 7`로 OCR을 강제할 수 있다. 특정 페이지만 실험하려면 `--page 6 --page 7`과 **다른 출력 경로**를 사용한다. 부분 실행은 저장용으로 사용할 수 없다. 출력 파일은 덮어쓰지 않는다.
+
+자동 결과가 원본과 다르면 PDF를 직접 보고 해당 페이지 전체를 교정할 수 있다. 아래 구조의 로컬 UTF-8 JSON을 `--reviewed-pages 파일경로`로 전달하고 다시 추출한다. 검토한 페이지의 본문·표·수식을 원래 순서로 모두 기입한다. 아래 예시는 형식을 보여 주는 합성 자료다.
+
+```json
+{"pdf_sha256":"원본 SHA-256","pages":{"7":[
+  {"kind":"text","heading":"치수","text":"시험편의 치수는 다음과 같다."},
+  {"kind":"table","heading":"표 1 시험편","headers":["길이 (mm)","계수"],"rows":[["10","1.0"]]},
+  {"kind":"formula","heading":"면적","latex":"A=x^{2}"}
+]}}
+```
+
+교정본은 해당 원본 SHA-256에만 적용된다. 재추출 전 기존 `extraction.json`을 별도 이름으로 보관하고 새 결과를 같은 이름에 둔다. `HUMAN_TRANSCRIPTION`은 담당자가 원본에서 전사한 페이지다. 모델 파일 또는 알고리즘을 교체하는 배포에서는 파이프라인 버전도 올린다.
+
+**4. 검토 후 저장.** 기본 실행은 읽기 전용이다. 검토 결과가 일치하고 dry-run에서 승인 해시가 나온 경우에만 적용한다.
+
+```powershell
+docker @run --apply --approve "dry-run에서 받은 approve 값"
+```
+
+오프라인 부분 적용은 `--page-decisions`에 `{"1":"new","2":"keep","3":"exclude"}` 형식으로 모든 물리 페이지의 방식을 지정한다. 검토와 적용에 같은 파일을 사용한다. 일괄 manifest에서는 문서별 `page_decisions` 객체로 전달한다.
+
+중간에 다른 사용자가 개정이나 메타데이터를 바꿨으면 새 작업 폴더에서 다시 내보낸다. 새 개정은 기존 발행판·열람 범위·PDF를 계승하고 검색 후보는 새 개정으로 전환된다. `queued`는 PostgreSQL 저장 성공이다. 두 worker의 준비 상태는 [색인 운영 안내](#로컬-벡터-색인-운영)와 `docker compose exec lexical-worker python -m api.rag_lexical_worker status`, `docker compose exec rag-worker python -m api.rag_worker status`로 확인한다. 두 엔진이 준비될 때까지 해당 문서의 검색 결과가 일시적으로 비어 있을 수 있다.
+
+### 여러 문서 재처리 및 중단 후 재개
+
+위의 추출 전용 Python과 모델을 준비한다. PowerShell에서 관리자 전용 작업 폴더에 UTF-8 `manifest.json`을 만든다. 논리 문서 ID를 사용하며, 특정 페이지에 전체 OCR이 필요한 경우에만 `ocr_pages`를 넣는다.
+
+```json
+[{"id":"example-rules-a"},{"id":"example-rules-b","ocr_pages":[6]}]
+```
+
+```powershell
+$work = ".verification/docling-work"
+$py = ".verification/docling-env/Scripts/python.exe"
+$local = @("scripts/reprocess_batch.py","--manifest","$work/manifest.json","--work-dir","$work/jobs")
+$db = @("compose","run","--rm","--no-deps","-v","./scripts:/app/scripts:ro","-v","${PWD}/.verification/docling-work:/review","backend","python","/app/scripts/reprocess_batch.py","--manifest","/review/manifest.json","--work-dir","/review/jobs","--username",$admin)
+& $py @local plan
+docker @db export
+& $py @local extract --models .verification/docling-models
+docker @db review
+```
+
+`$admin`에는 활성 관리자 계정명을 넣는다. Linux에서는 호스트 추출기와 컨테이너 사용자가 같은 작업 폴더에서 읽고 쓸 수 있도록 UID 또는 전용 ACL을 설정한다. 로컬 디스크를 사용한다. 이 폴더에는 PDF·추출문·승인 정보가 보관된다. 빈 공간은 대상 원본 크기뿐 아니라 페이지 체크포인트와 최종 청크 JSON까지 고려한다.
+
+`plan`은 대상과 준비된 파일만 표시한다. `extract`는 한 번에 한 문서를 처리하며 문서 사이에 모델을 재사용한다. 원본·파서 버전·장치·배치·강제 OCR 설정이 같은 완료 페이지를 재사용하고 검증 오류가 난 페이지를 재시도한다. 중단됐으면 같은 명령을 다시 실행한다. 문서 교정본은 해당 작업 디렉터리의 `reviewed-pages.json`에 단건과 같은 형식으로 둔다. `review`는 현재 권한·개정과 전체 결과를 읽기 전용으로 검사한다. 원본과 대조한 문서에만 출력된 승인 해시를 목록 항목의 `approve`에 넣는다.
+
+```powershell
+docker @db apply
+# 실패하거나 미처리된 항목 재시도
+docker @db apply --only-failed
+```
+
+각 단계 결과는 `jobs/status/<문서 ID의 SHA-256>/<단계>.json`에 남는다. 동시 개정 충돌은 새 작업 폴더로 내보내 다시 검토한다. CPU 수식 배치 기본값은 1이다. CUDA용 torch를 준비한 서버에서는 먼저 같은 한 페이지를 새 출력 파일로 비교한다. CUDA 기본 배치는 4이며 `--batch-size 1`부터 8까지 지정할 수 있다. `page_timings`의 수식 시간·호출 횟수, 프로세스 최고 RSS와 `peak_cuda_mib`를 확인한다. Qwen을 함께 서비스하면 같은 평가 질문으로 처리 전·중의 응답 지연과 GPU 전체 메모리도 비교한다.
+
+일괄 추출의 페이지별 로그는 각 작업 폴더의 `progress.jsonl`에 있다. `--page-batch-size`는 한 번의 Docling 호출로 변환할 연속 쪽 수이며, 기본값은 1이다. `--batch-size`는 수식 이미지의 추론 묶음 크기다. 더 큰 배치를 시험할 때는 동일한 물리 쪽과 새 출력 경로로 시간·메모리·청크를 비교한다.
+
+추출기는 원본 글꼴과 좌표로 확인된 표 머리글·단위·수식을 복원한다. 페이지 대부분을 차지하는 단일 표에 번호, 명확한 격자, 병합 머리글과 비고가 있고 글자 배치를 검증할 수 있으면 원본의 선 경계부터 사용한다. 이 경로에서는 표 모델을 호출하지 않는다. v9.1은 본문에 삽입된 단순 분수·근호와 위아래 첨자를 글자 위치로 확인한다. 번호가 있는 표는 원본 격자가 확인되면 한두 열의 표나 비고가 검출 범위를 벗어난 경우에도 셀 관계를 복원한다. 로그의 `prose_rejection`은 정밀 분석으로 넘어간 이유다. `structure_unresolved`와 `glyph_unresolved`는 적용 차단 원인과 물리 쪽·원본 좌표 및 가능한 경우 표/셀을 알려준다. v9.1 실행은 이전 버전의 체크포인트를 재사용하지 않는다. 오류가 없는 결과도 적용 전에 원본과 대조한다.
+
+단건 검증 명령에 `--page-timeout 180 --checkpoint "$job/page-checkpoints" --progress "$job/progress.jsonl"`을 추가하면 180초를 넘긴 페이지를 `PAGE_TIMEOUT`으로 기록하고 다음 페이지를 처리한다. 페이지 변환 배치 크기는 기본값 1을 사용한다. 중단 후에는 같은 체크포인트와 새 `--output` 경로로 실행한다. 처리에 성공한 쪽을 불러오고 실패한 쪽은 다시 시도한다. 수동 교정본을 합칠 때는 제한 없는 기존 교정 명령을 사용한다.
+
+단일 쪽 분석에서 번호가 있는 원본 표의 모든 셀을 복원하고 Docling이 검출한 표 영역과 일대일로 맞출 수 있으면, 레이아웃 분석 결과와 원본 격자로 청크를 생성한다. 로그의 `verified_grid`가 이 경로를 표시한다. 영역이 불일치하면 표 모델로 다시 분석하며, `layout_retry`에 그 여부가 기록된다. 단건 추출 또는 일괄 `extract`에서 `--accurate-tables`를 지정하면 Docling 경로에서 표 모델을 사용한다. v10은 이전 버전 또는 다른 표 처리 옵션의 체크포인트를 재사용하지 않는다.
+
+```powershell
+& $py scripts/docling_extract.py --pdf "$job/source.pdf" --models .verification/docling-models --page 26 --device cuda --batch-size 4 --output "$job/gpu-page26.json"
+```

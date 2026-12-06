@@ -72,13 +72,14 @@ erDiagram
 |---|---|---|
 | `id` | TEXT PK | 개정 ID = `{logical_id}-{hash 앞 16자}` |
 | `logical_id` | TEXT | 논리 문서 ID (영문 소문자·숫자·하이픈). 같은 문서의 개정본이 공유 |
-| `hash` | TEXT | 정규화한 문서 JSON의 SHA-256 (`haedap-chunk-v1` 접두). 같으면 `unchanged` |
+| `hash` | TEXT | 정규화한 문서 JSON의 SHA-256 (`haedap-chunk-v1` 접두). 관리자 원본 재처리에서는 절 목록 자리에 원본·파이프라인·OCR 설정·교정본의 식별값을 넣는다. 같으면 `unchanged` |
 | `title`, `reference`, `version` | TEXT | 제목, 출처 조항, 버전명 |
 | `kind` | TEXT | `onboard` · `official-summary` · `sample` |
 | `url` | TEXT NULL | HTTPS 원문 URL (`official-summary`는 필수) |
 | `reviewed_at` | TEXT | 확인일 `YYYY-MM-DD` |
 | `language` | TEXT | `ko` · `en` |
-| `active` | INTEGER | 1 = 현재 개정본. `UNIQUE(logical_id) WHERE active=1`로 하나만 허용 |
+| `active` | BOOLEAN | 현재 개정본. `UNIQUE(logical_id) WHERE active`로 하나만 허용 |
+| `pending_index` | BOOLEAN | PDF 처리에서 두 검색 엔진이 색인하는 대기 개정. 일반 조회와 검색 후보에서 제외 |
 | `imported_at` | TEXT | ISO 시각 |
 
 ### `chunks` / `chunk_pages`
@@ -98,10 +99,15 @@ erDiagram
 
 ### `document_meta` / `document_files`
 
+`document_extractions`는 신규 원본 접수와 기존 PDF 재처리 작업을 보관한다. 작업 상태는 `queued`, `extracting`, `prepared`, `indexing`, `applied`, `failed`이며 이전 방식의 `review`도 읽는다. 작업은 기준 개정과 메타데이터 버전, PDF 해시, 요청 해시, 페이지별 누락 사유를 보관한다. 바이너리 원본은 파일 접수 시 해시로 참조하며 청크 저장 시 만들어지는 개정도 같은 원본을 참조한다. 버전 2 백업의 작업 목록은 선택 사항이다. 복구 시 추출 중 작업은 대기 상태로 돌아가며 색인 중인 개정은 저장소별 색인을 확인한 뒤 활성화한다.
+
+`body.blankPagesChecked`는 새 전체 추출에서 빈 페이지 판정을 수행했거나, 이전 종료 작업에서 본문 없음 사유를 확인했음을 표시한다. 비어 있는 원본을 확인하면 `result.review`에 `BLANK_SOURCE_PAGE`를 기록하고 해당 쪽은 누락 사유 없이 `body.decisions`에서 `blank`로 표시한다.
+
 | 테이블 | 내용 |
 |---|---|
 | `document_meta(id, body)` | 개정본별 메타 JSON: `{scope, status, issuer, issuedAt, revisedAt, applicability, revision}` |
-| `document_files(id, name, base64)` | 개정본의 원본 PDF (Base64, 25MB 이하). 새 개정에 파일이 없으면 이전 개정의 PDF를 복사 |
+| `document_files(id, name, base64, pdf_hash)` | 개정별 원본 참조. 동일 원본의 새 개정은 같은 SHA-256을 참조하고 기존 Base64 원본도 읽을 수 있음 |
+| `pdf_blobs(sha256, size)` / `pdf_blob_parts(sha256, part, data)` | PDF 본문을 SHA-256으로 중복 제거하고 최대 1MiB씩 나눈 바이너리로 저장. 개정과 `document_extractions.pdf_hash`가 공유 |
 
 - `scope`: `all`(로그인 사용자) · `operator`(담당자·관리자) · `admin`(관리자만). 바꾸면 같은 논리 문서의 **모든 개정본**에 적용.
 - `status`: `active`(사용 중) · `retired`(폐기) · `deleted`(삭제 — 행은 남기고 검색·열람에서 제외).

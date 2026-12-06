@@ -25,8 +25,8 @@ def enqueue(store, document_id: str, model_fingerprint: str | None = None) -> No
 
 def eligible(store, document_id: str) -> bool:
     return bool(store.one("""SELECT d.id FROM documents d
-        LEFT JOIN document_meta m ON m.id=d.id WHERE d.id=%s AND d.active
-        AND COALESCE(m.body->>'status','active')='active'""", (document_id,)))
+        LEFT JOIN document_meta m ON m.id=d.id WHERE d.id=%s AND
+        (d.pending_index OR (d.active AND COALESCE(m.body->>'status','active')='active'))""", (document_id,)))
 
 
 def chunks(store, document_id: str) -> list[dict]:

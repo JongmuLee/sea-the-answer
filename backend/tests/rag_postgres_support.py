@@ -1,6 +1,5 @@
 """Disposable PostgreSQL schema for document API tests; always rolled back."""
 from contextlib import contextmanager
-from pathlib import Path
 from uuid import uuid4
 
 import psycopg
@@ -10,6 +9,7 @@ from psycopg.rows import dict_row
 from api import deps
 from api.store import Workspace
 from api.web import security
+from postgres_test_migrations import migrate_app
 
 
 @contextmanager
@@ -19,15 +19,7 @@ def isolated_workspace(dsn):
             schema = "rag_test_" + uuid4().hex
             connection.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
             connection.execute(sql.SQL("SET LOCAL search_path TO {}").format(sql.Identifier(schema)))
-            migration = Path(__file__).resolve().parents[2] / "migrations/20261013000000_init.sql"
-            # Only the app migration's up section, scoped to this temporary
-            # schema. Never run down or the public maritime migration here.
-            app_sql = migration.read_text(encoding="utf-8").split("-- migrate:up", 1)[1].split("-- migrate:down", 1)[0]
-            connection.execute(app_sql)
-            jobs = migration.parent / "20261029000000_rag_index_jobs.sql"
-            connection.execute(jobs.read_text(encoding="utf-8").split("-- migrate:up", 1)[1].split("-- migrate:down", 1)[0])
-            auth_migration = migration.parent / "20261021000000_user_password_change.sql"
-            connection.execute(auth_migration.read_text(encoding="utf-8").split("-- migrate:up", 1)[1].split("-- migrate:down", 1)[0])
+            migrate_app(connection.execute)
             store = object.__new__(Workspace)
             store.db, store.dsn = connection, dsn
             store.bootstrap()

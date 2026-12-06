@@ -1,0 +1,6 @@
+# Separate offline parser environment (Python 3.12); see docs/user-guide.md.
+docling[easyocr]==2.80.0
+docling-core==2.108.0
+pypdf==7.2.0
+fonttools==4.69.1
+pdfplumber==0.11.8

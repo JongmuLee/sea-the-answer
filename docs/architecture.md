@@ -77,7 +77,13 @@ flowchart LR
 
 현재 실행 코드는 `backend/api/main.py`(FastAPI)와 `backend/api/store/`(PostgreSQL·업무 로직)이다. 전처리 모듈은 `api/` 패키지 안에 두어 backend 단독 실행과 Docker 운영 이미지에서 같은 경로로 사용한다.
 
-문서 등록: `frontend/src/lib/pdf.js`가 브라우저에서 페이지별 텍스트를 추출 → `controller.jsx`에서 사용자가 검토한 본문을 sections로 변환 → `POST /api/changes` (`document.save`) → `api/store/documents.py`의 `DocumentStore.save_document` → `api/rag_preprocessing.py` → 기존 `documents`, `chunks`, `chunk_pages`, `document_files` 저장. 원본 PDF는 기존과 같이 base64로 보존하며 외부 추출 서비스에 보내지 않는다.
+기본 Compose의 PDF 등록과 원본 재처리는 관리자 추출 작업 API에서 접수한다. CPU 작업자가 PostgreSQL 큐에서 작업을 가져와 Docling을 실행한다. `rag-worker`의 `docling_publication`이 안전한 청크를 검색 대기 개정으로 저장한다. OpenSearch 작업자와 Chroma 작업자가 각각 색인을 확인하면 같은 트랜잭션에서 원본 해시와 기준 개정을 다시 확인하고 현재 개정을 전환한다. 원본 PDF는 PostgreSQL에 저장하며 외부 추출 서비스에 보내지 않는다. [추출 작업 계약](specs/docling-registration.md)
+
+Next.js는 PDF와 백업 파일을 전송하는 전용 경로에서 요청 본문을 스트리밍으로 전달한다. API는 PDF의 크기와 형식을 확인한 뒤, PDF 원본의 SHA-256 참조와 추출 작업을 PostgreSQL의 같은 트랜잭션에 기록한다.
+
+수동 본문 등록과 별도 작업자가 없는 구성은 `POST /api/changes`의 `document.save`로 원문을 전달한다. 이 경로에서는 `api/rag_preprocessing.py`가 페이지별 원문을 청크로 나눈다.
+
+오프라인 명령으로 직접 재처리할 때는 격리된 로컬 Docling 프로세스에서 원본을 읽고, 페이지 검토 결과를 기존 개정 저장 경로에 전달한다. [오프라인 원본 재처리 절차](user-guide.md#원본-pdf-한-건-재처리)
 
 2026-10-18 문서 정보 수정 경로: `frontend/src/lib/document-save.js`가 정보 변경과 본문 개정을 구분한다. `document.save`의 `mode: "metadata"`는 같은 저장 모듈에서 현재 개정·정보 버전을 검사하고 `document_meta`만 갱신한다. 본문 개정은 새로 제공한 원문만 전송하고 기존 조회 청크를 원문으로 재사용하지 않는다. 신규 원문 전처리 결과가 0개면 저장을 거부한다. DB 스키마·검색 알고리즘·백업 구조는 유지한다.
 

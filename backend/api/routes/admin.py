@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from starlette.responses import FileResponse
+
 from .. import config
 from ..errors import require
 from ..validation import public_user
@@ -29,7 +31,13 @@ def backups(ctx):
 
 def read_backup(ctx):
     # GET backups/{id}
-    return ctx.db.read_backup(ctx.user, config.backup_directory(), ctx.path[len("backups/"):])
+    identity = ctx.path.removeprefix("backups/")
+    if identity.endswith("/download"):
+        ctx.db.permit(ctx.user)
+        path = ctx.db.backup_path(config.backup_directory(), identity.removesuffix("/download"))
+        require(path.is_file(), "백업을 찾을 수 없습니다.", "NOT_FOUND", 404)
+        return FileResponse(path, filename="haedap-backup-" + path.name, headers={"Cache-Control": "no-store"})
+    return ctx.db.read_backup(ctx.user, config.backup_directory(), identity)
 
 
 def create_backup(ctx):
@@ -49,6 +57,10 @@ def import_backup(ctx):
     return {"backup": ctx.db.import_backup(ctx.user, config.backup_directory(), ctx.body)}
 
 
+def import_backup_file(ctx):
+    return {"backup": ctx.db.import_backup_file(ctx.user, config.backup_directory(), ctx.body["_uploaded_archive"])}
+
+
 def restore_backup(ctx):
     # Sessions are cleared by the entry point after a successful restore.
     return ctx.db.restore_backup(ctx.user, config.backup_directory(), ctx.body)
@@ -57,4 +69,4 @@ def restore_backup(ctx):
 GET = {"users": users, "logs": logs, "backups": backups}
 GET_PREFIX = [("backups/", read_backup)]
 POST = {"users": save_user, "backups": create_backup, "backups/settings": backup_settings,
-        "backups/import": import_backup, "backups/restore": restore_backup}
+        "backups/import": import_backup, "backups/upload": import_backup_file, "backups/restore": restore_backup}

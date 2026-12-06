@@ -10,7 +10,7 @@ const metadataDefaults = {
 };
 
 // Editing starts with metadata only. Existing search chunks are never source input.
-export function documentSavePayload(values, { existing = null, id, file = null, today } = {}) {
+export function documentSavePayload(values, { existing = null, id, file = null, today, deferPdf = false } = {}) {
   const mode = values.documentMode || (existing ? 'metadata' : 'content');
   const meta = Object.fromEntries(
     Object.entries(metadataDefaults).map(([key, fallback]) => [
@@ -33,10 +33,10 @@ export function documentSavePayload(values, { existing = null, id, file = null, 
     return { mode, document: { id: existing.logical_id }, ...expected, meta };
   }
   if (mode !== 'content') throw Error('문서 저장 방식을 확인해 주세요.');
-  if (!values.text?.trim())
+  if (!deferPdf && !values.text?.trim())
     throw Error('본문·버전 개정에는 PDF를 다시 선택하거나 원문 전체를 입력해 주세요.');
-  const sections = textToSections(values.text, values.reference);
-  if (!sections.length) throw Error('검색할 본문이 없습니다. 원문을 확인해 주세요.');
+  const sections = deferPdf ? [] : textToSections(values.text, values.reference);
+  if (!deferPdf && !sections.length) throw Error('검색할 본문이 없습니다. 원문을 확인해 주세요.');
   return {
     mode,
     document: {
@@ -47,8 +47,8 @@ export function documentSavePayload(values, { existing = null, id, file = null, 
       url: values.url || null,
       reference: values.reference,
       reviewedAt: today || new Date().toISOString().slice(0, 10),
-      language: values.language || (/[가-힣]/.test(values.text) ? 'ko' : 'en'),
-      sections,
+      language: values.language || (deferPdf ? 'auto' : /[가-힣]/.test(values.text) ? 'ko' : 'en'),
+      ...(deferPdf ? {} : { sections }),
     },
     ...expected,
     meta,

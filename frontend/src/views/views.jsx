@@ -15,9 +15,11 @@ import QuestionWorkflow from '../components/question-workflow';
 import DatasetStatus from '../components/dataset-status';
 import VesselList from '../components/vessel-list';
 import {generationFailureMessage} from '../lib/generation-failure';
+import { DocumentExtraction, PendingPdfDocuments } from '../components/document-extractions';
+import { filterDocumentList } from '../lib/document-list';
 export function createMainViews(model, views) {
   const noop = () => {};
-  const { state, canWrite, isAdmin } = model;
+  const { api, state, canWrite, isAdmin, refreshPublishedDocuments } = model;
   const { esc, I, btn, badge, n, options, head, notice, empty, docKind, safeUrl } = helpers;
   const { operationsPage } = views;
   const { reportsPage, editorPage } = views;
@@ -382,20 +384,31 @@ export function createMainViews(model, views) {
   }
   function docsPage() {
     const previewRole = isAdmin() ? state.docPreviewRole || 'admin' : '';
-    const q = state.docQuery.trim().toLowerCase(),
-      docs = state.docs
-        .filter(d => !previewRole || previewRole === 'admin' || d.accessRoles?.includes(previewRole))
-        .filter(
-          (d) =>
-            (state.docStatus === 'all' ||
-              (state.docStatus === 'active' ? !!d.active : !d.active)) &&
-            (state.docKind === 'all' || d.kind === state.docKind),
-        )
-        .filter((d) =>
-          (d.title + ' ' + d.reference + ' ' + d.sections.map((s) => s.text).join(' '))
-            .toLowerCase()
-            .includes(q),
-        );
+    const managePdfs = previewRole === 'admin' && state.health?.pdfExtraction;
+    const q = state.docQuery.trim().toLowerCase();
+    const docs = filterDocumentList(state.docs, state, previewRole);
+    const rows = docs.length ? docs.map(d => (
+      <div className="docrow" key={d.id}>
+        <div className="docicon">{I('file')}</div>
+        <div className="docmain">
+          <button className="tabletitle" data-doc={d.id}><h3>{d.title}</h3></button>
+          <div className="inline wrap">
+            {badge(docKind(d))}
+            {isAdmin() && badge(documentScopes.find(([value]) => value === (d.meta.scope || 'all'))?.[1])}
+            {previewRole && d.active && d.sections.length > 0 && badge('채팅 검색 대상', 'teal')}
+            {badge(d.active ? '사용 중' : d.meta.status === 'retired' ? '폐기' : '이전 버전', d.active ? 'good' : 'warn')}
+            {d.hasPdf ? badge('PDF') : ''}
+          </div>
+          <div className="docmeta">
+            <span>{d.version}</span>
+            <span>{d.meta.issuer || <UiText>발행기관 미입력</UiText>}</span>
+            <span><UiText>개정 </UiText>{d.meta.revisedAt || <UiText>미입력</UiText>}</span>
+          </div>
+        </div>
+        {btn('열기', 'document', 'sm', '', { 'data-id': d.id })}
+      </div>
+    )) : null;
+    const emptyList = empty('검색 결과가 없어요', '검색어와 필터를 확인해 주세요.');
     return (
       <>
         {head(
@@ -403,8 +416,8 @@ export function createMainViews(model, views) {
           '문서를 등록하고 버전과 적용 조건을 확인하세요.',
           <>
             {btn('새로고침', 'refreshDocuments', '', 'refresh')}
-            {isAdmin() && btn('문서 일괄 등록', 'bulkDocuments', 'primary', 'plus')}
-            <UiText>{isAdmin() ? btn('문서 등록', 'newDocument', 'primary', 'plus') : ''}</UiText>
+            {isAdmin() && btn('PDF 일괄 등록', 'bulkDocuments', 'primary', 'plus')}
+            {isAdmin() && btn('PDF 등록', 'newDocument', 'primary', 'plus')}
           </>,
         )}
         {
@@ -450,61 +463,29 @@ export function createMainViews(model, views) {
               </UiControl>
               <button className={'btn'}><UiText>{'검색'}</UiText></button>
             </form>
-            <div className={'sectiontitle'}>
+            <div className="sectiontitle document-list-heading">
               <h3>
                 <UiText>{'문서 '}</UiText>
                 {docs.length}
                 <UiText>{'개'}</UiText>
               </h3>
               {isAdmin() ? (
-                <UiControl as="select" className="document-role-select" aria-label="역할별 문서 미리보기"
-                  data-field="docPreviewRole" value={previewRole} onChange={noop}>
-                  {options(documentRoles)}
-                </UiControl>
+                <div className="actions document-list-actions">
+                  {managePdfs && btn('PDF 일괄 재등록', 'reprocessBatch', 'sm')}
+                  <UiControl as="select" className="document-role-select" aria-label="역할별 문서 미리보기"
+                    data-field="docPreviewRole" value={previewRole} onChange={noop}>
+                    {options(documentRoles)}
+                  </UiControl>
+                </div>
               ) : <span className="small muted"><UiText>열람 가능한 문서만 표시</UiText></span>}
             </div>
             <div className={'card'}>
-              {docs.length
-                ? docs.map((d, __index) => (
-                    <React.Fragment key={__index}>
-                      {
-                        <div className={'docrow'}>
-                          <div className={'docicon'}>{I('file')}</div>
-                          <div className={'docmain'}>
-                            <button className={'tabletitle'} data-doc={d.id}>
-                              <h3>{d.title}</h3>
-                            </button>
-                            <div className={'inline wrap'}>
-                              {badge(docKind(d))}
-                              {isAdmin() && badge(documentScopes.find(([value]) => value === (d.meta.scope || 'all'))?.[1])}
-                              {previewRole && d.active && d.sections.length > 0 && badge('채팅 검색 대상', 'teal')}
-                              {badge(
-                                d.active
-                                  ? '사용 중'
-                                  : d.meta.status === 'retired'
-                                    ? '폐기'
-                                    : '이전 버전',
-                                d.active ? 'good' : 'warn',
-                              )}
-                              {d.hasPdf ? badge('PDF') : ''}
-                            </div>
-                            <div className={'docmeta'}>
-                              <span>{d.version}</span>
-                              <span>{d.meta.issuer || <UiText>발행기관 미입력</UiText>}</span>
-                              <span>
-                                <UiText>{'개정 '}</UiText>
-                                {d.meta.revisedAt || <UiText>미입력</UiText>}
-                              </span>
-                            </div>
-                          </div>
-                          {btn('열기', 'document', 'sm', '', {
-                            'data-id': d.id,
-                          })}
-                        </div>
-                      }
-                    </React.Fragment>
-                  ))
-                : empty('검색 결과가 없어요', '검색어와 필터를 확인해 주세요.')}
+              {managePdfs ? (
+                <PendingPdfDocuments api={api} onPublished={refreshPublishedDocuments} documents={state.docs}
+                  query={q} kind={state.docKind} status={state.docStatus} icon={I('file')} emptyState={emptyList}>
+                  {rows}
+                </PendingPdfDocuments>
+              ) : rows || emptyList}
             </div>
             <p className={'footnote mt'}>
               <UiText>{
@@ -539,6 +520,10 @@ export function createMainViews(model, views) {
                 {btn('개정·정보 수정', 'editDocument', '', 'edit', {
                   'data-id': d.id,
                 })}
+                {d.currentRevision && d.hasPdf && state.health?.pdfExtraction &&
+                  btn('PDF 재등록', 'reprocessDocument', '', '', { 'data-id': d.id })}
+                {state.health?.pdfExtraction &&
+                  <DocumentExtraction api={api} logicalId={d.logical_id} onPublished={refreshPublishedDocuments} />}
                 <UiText>{d.active
                   ? btn('삭제', 'deleteDocument', 'danger-outline', '', {
                       'data-id': d.id,

@@ -1,6 +1,5 @@
 """Offline unit tests and disposable-schema commit/concurrency integration tests."""
 import os
-from pathlib import Path
 from uuid import uuid4
 
 import psycopg
@@ -13,6 +12,7 @@ from api.rag_embeddings import VectorUnavailable, content_hash, digest
 from api.rag_worker import manage
 from api.store.base import Database
 from api.store.documents import DocumentStore
+from postgres_test_migrations import migrate_app
 from test_rag_postgres import payload
 
 FP = digest({"test": 1})
@@ -56,9 +56,7 @@ def db_factory(monkeypatch):
     scoped = make_conninfo(dsn, options=f"-c search_path={schema}")
     try:
         with psycopg.connect(scoped) as connection:
-            root = Path(__file__).resolve().parents[2] / "migrations"
-            for name in ("20261013000000_init.sql", "20261029000000_rag_index_jobs.sql"):
-                connection.execute((root / name).read_text(encoding="utf-8").split("-- migrate:up", 1)[1].split("-- migrate:down", 1)[0])
+            migrate_app(connection.execute)
         monkeypatch.setattr(jobs, "fingerprint", lambda: FP)
         monkeypatch.setattr("api.rag_worker.fingerprint", lambda: FP)
         yield lambda: Store(scoped)
@@ -361,12 +359,11 @@ def test_metadata_save_reactivation_repair_and_rollback(db_factory):
 
 def test_new_migration_down_up_and_foreign_key_cleanup(db_factory):
     identity = saved(db_factory)
-    migration = Path(__file__).resolve().parents[2] / "migrations/20261029000000_rag_index_jobs.sql"
-    source = migration.read_text(encoding="utf-8")
+    migration = "20261029000000_rag_index_jobs.sql"
     with db_factory() as store:
-        store.run(source.split("-- migrate:down", 1)[1])
+        migrate_app(store.run, since=migration, down=True)
         assert store.one("SELECT count(*) AS n FROM documents")["n"] == 1
-        store.run(source.split("-- migrate:up", 1)[1].split("-- migrate:down", 1)[0])
+        migrate_app(store.run, since=migration)
         jobs.enqueue(store, identity, FP)
         # Match backup restore ordering for existing non-cascading source FKs.
         store.run("DELETE FROM chunk_pages WHERE id IN (SELECT id FROM chunks WHERE document_id=%s)", (identity,))

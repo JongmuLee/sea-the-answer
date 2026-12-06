@@ -1,0 +1,12 @@
+# Opt-in CUDA runtime for the PDF extraction worker.
+services:
+  docling-worker:
+    image: ${COMPOSE_PROJECT_NAME:-haedap}-docling-worker-cuda
+    build:
+      args:
+        DOCLING_RUNTIME: cuda-dependencies
+    environment:
+      HAEDAP_DOCLING_DEVICE: cuda
+    gpus:
+      - driver: nvidia
+        count: 1

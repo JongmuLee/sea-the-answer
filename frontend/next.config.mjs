@@ -41,7 +41,7 @@ export default function config(phase) {
     ...(dev ? { allowedDevOrigins: lanHosts() } : {}),
     experimental: {
       cpus: 2,
-      // Proxied request bodies: PDF document saves (≤38MB) and backup imports (≤100MB).
+      // Legacy JSON uploads. Binary uploads use a streaming route handler.
       proxyClientMaxBodySize: '101mb',
       // Proxy timeout for /api (default 30s); grounded LLM answers can take ~25s+.
       proxyTimeout: 60000,
