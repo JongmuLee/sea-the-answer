@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from functools import cached_property
 from hashlib import sha256
 import re
-from collections import OrderedDict
+from collections import Counter, OrderedDict, defaultdict
 from time import perf_counter
 
 from api.docling_chunks import complete_formula, damaged, table_chunks
@@ -763,6 +763,149 @@ def merge_regions(glyphs, regions, repair, prose):
     return blocks
 
 
+def restore_inline_order(glyphs, structured_boxes):
+    """Put late-painted symbol runs back into uniquely anchored prose gaps."""
+    lines = [[]]
+    for index, glyph in enumerate(glyphs):
+        if glyph.text in ('\r', '\n'):
+            if lines[-1]:
+                lines.append([])
+        elif glyph.text.strip() and glyph.baseline is not None:
+            lines[-1].append(index)
+    prose_lines = []
+    prose_floor = 0.
+    insertions = defaultdict(list)
+    ambiguous = set()
+    for line in filter(None, lines):
+        chars = [glyphs[index] for index in line]
+        value = ''.join(glyph.symbol or glyph.text for glyph in chars)
+        baseline = Counter(round(g.baseline, 1) for g in chars).most_common(1)[0][0]
+        if len(value) >= 16 and re.search(r'[A-Za-z가-힣]{4}', value):
+            prose_lines.append((line, baseline, max(g.size for g in chars)))
+            prose_floor = max(prose_floor, baseline)
+            continue
+        if (not re.fullmatch(r'[^\W\d_]{1,6}', value) or not prose_lines
+                or prose_floor - baseline < 24
+                or any(g.inside(box) for box in structured_boxes for g in chars)):
+            continue
+        left, _, right, _ = bounds(chars)
+        placements = []
+        near_prose = False
+        for host, host_baseline, size in prose_lines:
+            if not size or abs(baseline - host_baseline) > .48*size:
+                continue
+            if (glyphs[host[0]].box[0] - 1.4*size <= left <= glyphs[host[-1]].box[2]
+                    and right <= glyphs[host[-1]].box[2] + .12*size):
+                near_prose = True
+            # Treat the gap as bounded by consecutive glyphs in the original
+            # line, so adjacent columns cannot get joined by sorting the page.
+            for i, index in enumerate(host):
+                next_glyph = glyphs[index]
+                right_edge = next_glyph.box[0]
+                prior = glyphs[host[i-1]] if i else None
+                left_edge = prior.box[2] if prior else right_edge - 1.4*size
+                if (left >= left_edge - .12*size and right <= right_edge + .12*size
+                        and right_edge-right <= 1.4*size
+                        and (not prior or prior.text == '•' or left-left_edge <= 1.4*size)
+                        and not any(next_glyph.inside(box) for box in structured_boxes)):
+                    placements.append(index)
+        if len(placements) == 1:
+            insertions[placements[0]].extend(line)
+        elif placements or near_prose:
+            ambiguous.update(line)
+
+    relocated, replacements = set(), {}
+    for anchor, indices in insertions.items():
+        chars = [glyphs[index] for index in indices]
+        if term := positioned_term(chars):
+            previous = glyphs[anchor-1].text if anchor else ''
+            prefix = ' ' if previous and not previous[-1].isspace() else ''
+            suffix = '' if glyphs[anchor].text in ',.;:)]' else ' '
+            replacements[anchor] = Glyph(prefix + r'\(' + term + r'\)' + suffix, bounds(chars))
+            relocated.update(indices)
+        else:
+            ambiguous.update(indices)
+    result = []
+    removed = relocated | ambiguous
+    for index, glyph in enumerate(glyphs):
+        if index in replacements:
+            result.append(replacements[index])
+        if index not in removed:
+            result.append(glyph)
+    return result, bool(ambiguous)
+
+
+def labelled_prose_rows(item, glyphs, box, rect):
+    """Read unruled label–description lists with every source glyph accounted for."""
+    if item.data.num_cols != 2 or len(item.data.grid) < 3:
+        return []
+    rows, seen = [], set()
+    for row in item.data.grid:
+        if any(cell.column_header or cell.col_span != 1 or cell.row_span != 1 or not cell.bbox for cell in row):
+            return []
+        cells = []
+        for cell in row:
+            area = rect(cell.bbox)
+            chars = [g for g in glyphs if (g.text.strip() or g.text == ' ') and g.inside(area)]
+            visible = {id(g) for g in chars if g.text.strip()}
+            if not visible or seen & visible:
+                return []
+            if not (value := positioned_lines(chars)):
+                return []
+            seen.update(visible)
+            cells.append(' '.join(value.split()))
+        label, description = cells
+        if len(re.findall(r'[A-Za-z가-힣]{2,}', description)) < 3:
+            return []
+        rows.append((re.sub(r'\s+', '', label), description))
+    if seen != {id(g) for g in glyphs if g.text.strip() and g.inside(box)}:
+        return []
+    labels = [label for label, _ in rows]
+    if all(re.fullmatch(r'\.?\d{1,3}', label) for label in labels):
+        numbers = [int(label.lstrip('.')) for label in labels]
+        if numbers != list(range(numbers[0], numbers[0] + len(numbers))):
+            return []
+    elif len(set(labels)) != len(labels) or not all(re.fullmatch(
+        r'[A-Z][A-Z0-9.-]*/[A-Za-z]+\.\d+(?:/[A-Za-z]+\.\d+)*', label
+    ) for label in labels):
+        return []
+    return [label + ' ' + description for label, description in rows]
+
+
+def blank_form_headers(item, glyphs, ruled, rect):
+    """Verify an empty form against the visible source grid and keep its field names."""
+    cells = item.data.table_cells
+    if item.data.num_cols < 2 or not cells or any(not cell.column_header or not cell.bbox for cell in cells):
+        return None
+    header_boxes = [rect(cell.bbox) for cell in cells]
+    head = tuple((min if i < 2 else max)(box[i] for box in header_boxes) for i in range(4))
+    candidates = [table for table in ruled() if len(table.columns) == item.data.num_cols and len(table.rows) >= 3
+                  and table.bbox[0] <= head[0] < head[2] <= table.bbox[2]
+                  and table.rows[0].bbox[1] <= head[1] < head[3] <= table.rows[0].bbox[3]]
+    if len(candidates) != 1:
+        return None
+    grid = candidates[0].bbox
+    if any(g.text.strip() and g.inside(grid) and not any(g.inside(box) for box in header_boxes) for g in glyphs):
+        return None
+    labels = []
+    for cell, box in zip(cells, header_boxes, strict=True):
+        chars = [g for g in glyphs if g.text.strip() and g.inside(box)]
+        if not (value := positioned_lines(chars)):
+            return None
+        labels.append((cell.start_col_offset_idx, ' '.join(value.split()).replace('|', r'\|')))
+    if sorted(column for column, _ in labels) != list(range(item.data.num_cols)):
+        return None
+    return grid, '| ' + ' | '.join(label for _, label in sorted(labels)) + ' |\n| ' + ' | '.join(['---'] * len(labels)) + ' |'
+
+
+def has_table_caption(source):
+    for line in source.splitlines():
+        match = re.match(r'^\s*(?:표|table)\s*\d+(?:[.-]\d+)*(.*)$', line, re.I)
+        if match and not re.fullmatch(r'\s*[)\];,.]+\s*(?:and|or)?\s*', match[1], re.I):
+            return True
+    return False
+
+
 def native_ruled_page(page, number, fonts, ruled):
     """Bypass the layout model only for a verified, page-dominant ruled grid."""
     from pypdfium2.raw import FPDF_PAGEOBJ_IMAGE, FPDF_PAGEOBJ_PATH, FPDF_PAGEOBJ_TEXT
@@ -860,7 +1003,7 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
     has_table = any(item.label.value == "table" for item in items)
     if verified_grids is not None and not has_table:
         raise UnverifiedRuledTables()
-    if not has_table and re.search(r"^\s*(?:표|table)\s*\d", source, re.I | re.M):
+    if not has_table and has_table_caption(source):
         review.add("CHECK_UNRECOVERED_TABLE_STRUCTURE")
     if not items and not damaged(source):
         return prose(source), review | {"CHECK_NATIVE_READING_ORDER"}, errors
@@ -1182,6 +1325,7 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
             notes = []
             # Docling may end the box at the data rows. Attach a ruled footer
             # only when its whole width and upper edge match the same table.
+            matched = []
             if ruled:
                 matched = [t for t in ruled() if max(abs(a-b) for a,b in zip(t.bbox[:3], box[:3])) <= 6]
                 if len(matched) == 1:
@@ -1208,6 +1352,18 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
             try:
                 parts = table_chunks(item, doc, heading, caption=label, local_notes=notes)
             except ValueError as exc:
+                if (str(exc) == 'MISSING_TABLE_HEADERS' and not matched
+                        and (rows := labelled_prose_rows(item, contained, box, rect))):
+                    region = (box, prose('\n'.join(rows)))
+                    regions.append(region)
+                    confirmed_regions.append(region)
+                    continue
+                if str(exc) == 'NO_TABLE_BODY' and ruled and (form := blank_form_headers(item, glyphs, ruled, rect)):
+                    area, fields = form
+                    region = (area, [{'page': number, 'heading': label[:200], 'text': label + '\n' + fields}])
+                    regions.append(region)
+                    confirmed_regions.append(region)
+                    continue
                 flag_region(item, box, str(exc))
                 continue
             # Validate after recovering physically anchored headers and note rows.
@@ -1225,8 +1381,12 @@ def native_chunks(page, number, source, doc, reader, fonts=None, ruled=None, *, 
             for other in (rect(table.prov[0].bbox) for table in items if table.label.value == "table")
         ):
             confirmed_regions.append(region)
+    ordered, ambiguous = restore_inline_order(glyphs, [rect(p.bbox) for item in items for p in item.prov
+                                                       if p.page_no == number])
+    if ambiguous:
+        errors.add("UNPLACED_INLINE_SYMBOL")
     try:
-        blocks = merge_regions(glyphs, regions, repair, prose)
+        blocks = merge_regions(ordered, regions, repair, prose)
     except ValueError as exc:
         return prose(source), review, errors | {str(exc)}
     if any(damaged(c["text"] + c["heading"]) for c in blocks):

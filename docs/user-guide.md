@@ -138,7 +138,9 @@ docker compose -f compose.yaml up -d --no-deps --build docling-worker
 
 GPU 모드에서도 등록·재등록 버튼과 **PDF 등록상세**를 그대로 사용합니다. GPU 모드를 유지하면서 전체 앱을 다시 실행할 때도 `-f compose.yaml -f compose.docling-gpu.yaml`을 지정하세요. CPU와 GPU에서 페이지 배치와 수식 배치는 각각 1입니다. 전환으로 중단된 작업은 새 작업자가 같은 원본부터 다시 추출합니다. 진행 중인 PDF가 끝난 뒤 전환하면 같은 페이지를 다시 처리하는 시간을 줄일 수 있습니다.
 
-로그에 `CUDA_UNAVAILABLE`이 나오면 GPU가 작업자에 연결됐는지 확인하세요. 시작 단계에서 CUDA를 쓸 수 없는 경우 등록 요청은 대기열에 남습니다. 실행 중 GPU 메모리가 부족하면 **PDF 등록상세**에 실패 사유가 표시됩니다. GPU 설정을 복구하거나 CPU로 전환한 뒤 같은 상세 창에서 **PDF 추출 재시도**를 실행할 수 있습니다. [Docker Desktop의 Windows GPU 지원](https://docs.docker.com/desktop/features/gpu)
+로그에 `CUDA_UNAVAILABLE`이 나오면 GPU가 작업자에 연결됐는지 확인하세요. 시작 단계에서 CUDA를 쓸 수 없는 경우 등록 요청은 대기열에 남습니다. 실행 중 GPU 메모리가 부족하거나 GPU 수식 처리의 컴파일러를 찾지 못하면 **PDF 등록상세**에 실패 사유가 표시됩니다. GPU 설정을 복구하거나 CPU로 전환한 뒤 같은 상세 창에서 **PDF 추출 재시도**를 실행할 수 있습니다. [Docker Desktop의 Windows GPU 지원](https://docs.docker.com/desktop/features/gpu)
+
+추출 파이프라인 버전을 올리는 첫 실행에는 개정 검증과 게시를 맡는 `rag-worker`도 함께 빌드하세요. GPU로 운영 중이면 `docker compose -f compose.yaml -f compose.docling-gpu.yaml up -d --build`를, CPU로 운영 중이면 `docker compose up -d --build`를 사용합니다. 이후 장치만 바꿀 때에는 위의 `docling-worker` 전환 명령을 사용합니다. 기존 문서는 **PDF 재등록**을 누르면 새 파이프라인으로 처리됩니다.
 
 DB가 비어 있으면 첫 요청 때 `backend/knowledge/seed.json`의 기존 문서 10건과 `mepc-2026.json`의 MEPC 문서 10건이 등록됩니다. 기존 10건은 제목이 `(테스트용)`으로 시작하며 제목 끝의 `(가상)` 표시는 제거했습니다. 문서 본문의 가상 데이터 설명은 유지합니다.
 

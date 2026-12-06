@@ -30,6 +30,28 @@ def test_pdfium_restores_supplementary_operands_at_their_source_positions(monkey
     assert sum(g.text == "•" for g in glyphs) == 4
 
 
+def test_late_painted_variables_stay_with_their_g1_definitions(monkeypatch):
+    from pypdfium2 import PdfDocument
+
+    monkeypatch.syspath_prepend(str(Path(docling_math.__file__).parent))
+    path = Path(__file__).resolve().parents[1] / "knowledge/documents/MEPC.352(78).pdf"
+    with PdfDocument(path) as source, closing(source[3]) as page:
+        glyphs = docling_math.positioned_glyphs(page, {})
+    ordered, ambiguous = docling_math.restore_inline_order(glyphs, ())
+    text = ''.join(g.text for g in ordered)
+    assert not ambiguous
+    assert r"• \(j\) is the fuel oil type" in text
+    assert r"• \(FC_{j}\) is the total mass" in text
+    assert r"oil of type \(j\) in the calendar" in text
+    assert r"• \(C_{Fj}\) represents the fuel oil mass" in text
+
+
+def test_a_trailing_table_reference_does_not_signal_a_missing_table():
+    assert not docling_math.has_table_caption("as indicated in\ntable 4); and")
+    assert docling_math.has_table_caption("table 4: CII values")
+    assert docling_math.has_table_caption("표 2.2.23-1 용접기량자격의 자세")
+
+
 def test_numeric_grid_uses_source_row_values_and_requires_textual_headers():
     rows = [["Year", "Reduction factor\nrelative to 2019"], ["2026", "11%"], ["2027", "13.625%"],
             ["2030", "21.500%"]]

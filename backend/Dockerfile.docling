@@ -17,6 +17,9 @@ FROM base AS cuda-dependencies
 RUN uv venv /opt/docling && uv pip install --python /opt/docling/bin/python --torch-backend=cu126 \
     -r /tmp/docling-requirements.txt 'psycopg[binary]>=3.2,<4' && \
     python -c "import torch; assert torch.version.cuda == '12.6', torch.__version__"
+# Triton builds CUDA launchers when the formula model first uses a kernel.
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev && \
+    rm -rf /var/lib/apt/lists/*
 
 FROM ${DOCLING_RUNTIME} AS worker
 WORKDIR /app

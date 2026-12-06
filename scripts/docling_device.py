@@ -9,6 +9,8 @@ def cuda_failure(error):
     if isinstance(error, CudaExtractionError):
         return str(error)
     message = str(error).lower()
+    if "failed to find c compiler" in message:
+        return "CUDA_RUNTIME_DEPENDENCY_MISSING"
     if ("cuda out of memory" in message or "cuda error: out of memory" in message
             or "cublas_status_alloc_failed" in message):
         return "CUDA_OUT_OF_MEMORY"
