@@ -1,8 +1,6 @@
 import {UiText} from '../components/ui-language';
 import {UiControl} from '../components/ui-language';
 import React from 'react';
-import SkillsPanel from '../components/skills-panel';
-import PortReferencePanel from '../components/port-reference-panel';
 import * as helpers from '../components/common';
 export function createOperationsViews(model, views) {
   const noop = () => {};
@@ -279,8 +277,6 @@ export function createOperationsViews(model, views) {
         <summary><UiText>날짜별 수치 보기</UiText></summary>
         {operationTable(rows, false, ids.length > 1, state.metric)}
       </details>}
-      <PortReferencePanel />
-      <SkillsPanel key={state.ship} group="operations" />
     </>;
   }
   function calculation() {
@@ -358,15 +354,9 @@ export function createOperationsViews(model, views) {
                   {n(c.intensity, 3)} <small>{'gCO₂/(DWT·nm)'}</small>
                 </div>
                 <p className="small"><UiText>선택 기간의 참고값입니다. 공식 CII 등급(A~E)은 제공하지 않습니다.</UiText></p>
-                <p className={'formula'}>
-                  {c.formula}
-                  <br />
-                  <UiText>{'계산 버전: '}</UiText>
-                  {c.version}
-                </p>
               </>
             ) : (
-              <p className={'mt'}><UiText>{'입력값을 확인하고 계산을 실행하세요.'}</UiText></p>
+              <p className={'mt'}><UiText>{'입력한 값으로 CO₂ 배출량과 탄소집약도를 확인하세요.'}</UiText></p>
             )}
           </div>
           <UiText>{c && canWrite() ? btn('계산 결과를 보고서에 담기', 'calcReport', 'mt', 'edit') : ''}</UiText>

@@ -316,8 +316,8 @@ export function createMainViews(model, views) {
               <div className={'grid3'}>
                 {[
                   ['file', '연료 황 함유량 기준을 알려줘', '문서 검색 · 근거 확인'],
-                  ['chart', '우리 배의 연료 추이를 보여줘', '운항 조회 · 지표 확인'],
-                  ['edit', '지난달 운항 실적을 요약해줘', '기록 조회 · 보고서 연결'],
+                  ['database', '등록된 문서 목록을 보여줘', '문서 목록 조회'],
+                  ['edit', '이 프로그램에서 만들 수 있는 보고서 종류를 알려줘', '보고서 양식 확인'],
                 ].map(([i, q, sub], __index) => (
                   <React.Fragment key={__index}>
                     {
@@ -637,7 +637,6 @@ export function createMainViews(model, views) {
             </div>
           </>
         }
-        {d.active && <SkillsPanel group="document" documentId={d.id} />}
       </>
     );
   }

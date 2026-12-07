@@ -413,11 +413,14 @@ test('workspace: documents, operations, reports, admin review, backup', async ({
 
   await test.step('Server calculation and rendered result', async () => {
     await page.locator('[data-tab=calculation]').click();
+    await expect(page.locator('.calculation-result')).toContainText('입력한 값으로 CO₂ 배출량과 탄소집약도를 확인하세요.');
     await page.locator('.op-import > summary').click();
     await action('useSampleInputs').click();
     await submit('#calcForm');
-    await page.locator('.formula').waitFor();
-    await expect(page.locator('.calculation-result')).toContainText('CO₂');
+    const result = page.locator('.calculation-result');
+    await expect(result.locator('.stat-value')).toHaveCount(2);
+    await expect(result).toContainText('공식 CII 등급');
+    await expect(result.locator('.formula')).toHaveCount(0);
   });
 
   await test.step('CSV upload, validation preview and import', async () => {
@@ -554,75 +557,33 @@ test('workspace: documents, operations, reports, admin review, backup', async ({
     expect(await records()).toHaveLength(22);
   });
 
-  await test.step('Skills: selected documents and checklist stay within scope without a model', async () => {
-    await go('chat');
-    await expect(page.locator('[data-nav=skills]')).toHaveCount(0);
-    await expect(page.locator('[data-workflow=documents]')).toHaveCount(0);
+  await test.step('Document detail and home examples', async () => {
     const docs = (await api('/api/documents')).data.documents.filter(d => d.active);
-    const source = docs.find(d => d.sections.some(s => s.text.includes('연료'))) || docs[0];
-    const question = source.sections[0].text.slice(0, 80);
-    await page.goto('/documents/' + encodeURIComponent(source.id));
-    const panel=page.locator('[data-workflow=document]');
-    await panel.locator('summary').first().click();
-    await panel.getByLabel('실행할 기능').selectOption('selected-document-answer');
-    const selectedDocument = panel.locator(`[data-document-id="${source.id}"]`);
-    await selectedDocument.check();
-    await panel.getByLabel('질문 또는 작업 목적').fill('선택 상태 유지 확인');
-    await expect(selectedDocument).toBeChecked();
-    await selectedDocument.uncheck();
-    await expect(selectedDocument).not.toBeChecked();
-    await selectedDocument.check();
-    const secondSource = docs.find(d=>d.id!==source.id);
-    if(secondSource){
-      const secondDocument=panel.locator(`[data-document-id="${secondSource.id}"]`);
-      await secondDocument.check();
-      await expect(selectedDocument).toBeChecked();
-      await expect(secondDocument).toBeChecked();
-      await secondDocument.uncheck();
+    await page.goto('/documents/' + encodeURIComponent(docs[0].id));
+    await expect(page.getByRole('heading', {name: '저장된 버전'})).toBeVisible();
+    await expect(page.locator('[data-workflow=document]')).toHaveCount(0);
+    for (const [question, kind] of [
+      ['등록된 문서 목록을 보여줘', 'documents'],
+      ['이 프로그램에서 만들 수 있는 보고서 종류를 알려줘', 'report_forms'],
+    ]) {
+      await go('chat');
+      await expect(page.getByRole('button', {name: /연료 황 함유량 기준을 알려줘/})).toBeVisible();
+      const response = page.waitForResponse(r => r.url().endsWith('/api/ask') && r.request().method() === 'POST');
+      await page.getByRole('button', {name: new RegExp(question)}).click();
+      const answer = await (await response).json();
+      expect(answer.catalog.kind).toBe(kind);
+      const turn = page.locator(`[data-answer-id="${answer.id}"]`);
+      if (kind === 'documents') {
+        expect(answer.catalog.items.length).toBeGreaterThan(0);
+        await expect(turn).toContainText(answer.catalog.items[0].title);
+      } else {
+        await expect(turn).toContainText('작성 가능한 보고서 양식');
+        await expect(turn.locator('section ul li')).toHaveCount(5);
+      }
     }
-    await panel.getByLabel('질문 또는 작업 목적').fill(question);
-    let releaseExecution;
-    const executionGate = new Promise(resolve=>{releaseExecution=resolve;});
-    const holdExecution = async route=>{await executionGate; await route.continue();};
-    await page.route('**/api/skills/run',holdExecution);
-    const response = page.waitForResponse(r => r.url().endsWith('/api/skills/run') && r.request().method() === 'POST');
-    await panel.getByRole('button', { name: '실행', exact: true }).click();
-    try {
-      await expect(selectedDocument).toBeDisabled();
-      await expect(panel.getByLabel('질문 또는 작업 목적')).toBeDisabled();
-    } finally { releaseExecution(); }
-    const value = await (await response).json();
-    await page.unroute('**/api/skills/run',holdExecution);
-    expect(value.evidence.length).toBeGreaterThan(0);
-    expect(value.evidence.every(e => e.document_id === source.id)).toBe(true);
-    expect(value.generation).toBe('extractive');
-    await expect(page.locator('.skill-evidence').first()).toBeVisible();
-    await page.goto('/documents/' + encodeURIComponent(source.id));
-    const documentPanel = page.locator('[data-workflow=document]');
-    await documentPanel.locator('summary').first().click();
-    await expect(documentPanel.locator(`[data-document-id="${source.id}"]`)).toBeChecked();
-    await documentPanel.getByLabel('실행할 기능').selectOption('checklist');
-    await documentPanel.getByLabel('질문 또는 작업 목적').fill(question);
-    await documentPanel.getByRole('button', { name: '실행', exact: true }).click();
-    await expect(page.getByRole('heading', { name: '점검 항목 초안', exact: true })).toBeVisible();
-    await expect(page.getByRole('checkbox', { name: '점검 항목 1', exact: true })).not.toBeChecked();
   });
 
-  await test.step('Skills: operation summary, report preview and explicit draft save', async () => {
-    const ops = (await api('/api/operations')).data;
-    const ship = ops.ships[0];
-    const days = ops.records.filter(r => r.ship === ship.id).map(r => r.date).sort();
-    await go('operations');
-    await page.locator('[data-tab=analysis]').click();
-    const panel = page.locator('[data-workflow=operations]');
-    await panel.locator('summary').first().click();
-    await panel.getByLabel('실행할 기능').selectOption('operation-summary');
-    await panel.getByLabel('선박', { exact: true }).selectOption(ship.id);
-    await panel.getByLabel('시작일', { exact: true }).fill(days[0]);
-    await panel.getByLabel('종료일', { exact: true }).fill(days.at(-1));
-    await panel.getByLabel('질문 또는 작업 목적').fill('기간 운항 실적을 요약해줘');
-    await panel.getByRole('button', { name: '실행', exact: true }).click();
-    await expect(page.locator('.skill-metrics')).toContainText('계산 CO₂');
+  await test.step('Report preview, explicit draft save and answer evaluation', async () => {
     const before = (await api('/api/reports')).data.reports.length;
     await go('reports');
     await go('chat');
@@ -653,25 +614,11 @@ test('workspace: documents, operations, reports, admin review, backup', async ({
     await expect(page.locator('.skill-result table')).toContainText('사람 검토 필요');
   });
 
-  await test.step('Skills: MRV requires an explicit real vessel mapping', async () => {
-    const ship = (await api('/api/operations')).data.ships[0];
-    await go('operations');
-    await page.locator('[data-tab=analysis]').click();
-    const panel = page.locator('[data-workflow=operations]');
-    await panel.locator('summary').first().click();
-    await panel.getByLabel('실행할 기능').selectOption('mrv-analysis');
-    await panel.getByLabel('선박', { exact: true }).selectOption(ship.id);
-    await panel.getByLabel('MRV 보고연도').fill('2018');
-    await panel.getByLabel('질문 또는 작업 목적').fill('MRV 참고값을 확인해줘');
-    await panel.getByRole('button', { name: '실행', exact: true }).click();
-    await expect(page.locator('article')).toContainText('명시적 연결이 필요합니다');
-  });
-
   await test.step('Mobile navigation and overflow', async () => {
     await go('chat');
     await action('history').click();
     await page.locator('[data-action=historyAnswer]').first().click();
-    await expect(page.locator('article.answer')).toContainText('업무 스킬');
+    await expect(page.locator('article.answer').last()).toBeVisible();
     await page.waitForFunction(() => !document.querySelector('.toast'));
     await page.screenshot({ path: testInfo.outputPath('desktop.png'), fullPage: true });
     await page.setViewportSize({ width: 390, height: 844 });
